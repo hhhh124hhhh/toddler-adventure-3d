@@ -214,11 +214,15 @@ try {
   });
   await page.waitForFunction(() => document.querySelector('[data-xr-debug]').textContent.includes('等待有效关节 pose'));
   async function placeHand(targetId, pinch) {
-    await page.evaluate(({targetId,pinch}) => {
+    await page.evaluate(async ({targetId,pinch}) => {
+      const { HORIZONTAL_REACH_GAIN } = await import('/src/xr/hands.js');
+      const { PLAYER } = await import('/src/game/storyData.js');
       const { engine, world, THREE } = window.__heart;
       const holder = world.props.get(targetId).holder;
       const model = holder.children.find((item) => item.userData.modelSize);
       const worldPosition = (model ?? holder).getWorldPosition(new THREE.Vector3());
+      worldPosition.x = PLAYER.position[0] + (worldPosition.x - PLAYER.position[0]) / HORIZONTAL_REACH_GAIN;
+      worldPosition.z = PLAYER.position[2] + (worldPosition.z - PLAYER.position[2]) / HORIZONTAL_REACH_GAIN;
       const position = worldPosition.applyMatrix4(engine.playerRig.matrixWorld.clone().invert());
       const pose = { x:position.x, y:position.y, z:position.z };
       for (const name of window.mockXR.sources[0].hand.keys()) window.mockXR.joints[name] = { ...pose };

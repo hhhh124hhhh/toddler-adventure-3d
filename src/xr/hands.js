@@ -2,6 +2,10 @@ import {
   CapsuleGeometry, Group, InstancedMesh, MeshBasicMaterial, Object3D,
   SphereGeometry, Vector3,
 } from 'three';
+import { PLAYER } from '../game/storyData.js';
+
+// Seated reach assistance. Translate each whole hand to preserve pinch distances.
+export const HORIZONTAL_REACH_GAIN = 1.5;
 
 const CHAINS = [
   ['wrist', 'thumb-metacarpal', 'thumb-phalanx-proximal', 'thumb-phalanx-distal', 'thumb-tip'],
@@ -18,6 +22,7 @@ export function createTrackedHands(scene) {
   const capsule = new CapsuleGeometry(0.005, 0.02, 3, 6);
   const transform = new Object3D();
   const direction = new Vector3();
+  const reachOffset = new Vector3();
   const up = new Vector3(0, 1, 0);
 
   function makeHand(side, color) {
@@ -80,6 +85,17 @@ export function createTrackedHands(scene) {
         hand.validCount += 1;
       }
       const tracked = hand.joints.get('wrist').valid && hand.validCount > 1;
+      if (tracked) {
+        const wrist = hand.joints.get('wrist').position;
+        reachOffset.set(
+          (wrist.x - PLAYER.position[0]) * (HORIZONTAL_REACH_GAIN - 1),
+          0,
+          (wrist.z - PLAYER.position[2]) * (HORIZONTAL_REACH_GAIN - 1),
+        );
+        for (const joint of hand.joints.values()) {
+          if (joint.valid) joint.position.add(reachOffset);
+        }
+      }
       if (!tracked) {
         // Frozen visual poses can fade, but cannot participate in gestures.
         for (const joint of hand.joints.values()) joint.valid = false;

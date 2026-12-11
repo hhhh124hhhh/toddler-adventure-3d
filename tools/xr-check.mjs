@@ -76,11 +76,15 @@ assert.deepEqual(camera.position.toArray(), [0, 0, 0]);
 const tracked = createTrackedHands(new Scene());
 const joints = tracked.hands[0].joints;
 const inputSource = { handedness: 'left', hand: new Map([...joints.keys()].map((name) => [name, name])) };
-const frame = { getJointPose: () => ({ transform: { position: new Vector3(0.1, 1.2, -0.4) }, radius: 0.008 }) };
+const frame = { getJointPose: (name) => ({
+  transform: { position: new Vector3(name === 'thumb-tip' ? 0.119 : 0.1, 1.2, -0.4) },
+  radius: 0.008,
+}) };
 const worldMatrix = new Matrix4().makeTranslation(0, -0.52, 0.45);
 for (let i = 0; i < 12; i++) tracked.update(frame, {}, [inputSource], worldMatrix, 1 / 72);
 assert.equal(tracked.hands[0].validCount, 25);
-assert.ok(joints.get('wrist').position.distanceTo(new Vector3(0.1, 0.68, 0.05)) < 1e-8);
+assert.ok(joints.get('wrist').position.distanceTo(new Vector3(0.15, 0.68, -0.15)) < 1e-8);
+assert.ok(Math.abs(joints.get('thumb-tip').position.distanceTo(joints.get('index-finger-tip').position) - 0.019) < 1e-8);
 const opacity = tracked.hands[0].opacity;
 tracked.update(frame, {}, [], worldMatrix, 1 / 72);
 assert.ok(tracked.hands[0].opacity > 0 && tracked.hands[0].opacity < opacity);

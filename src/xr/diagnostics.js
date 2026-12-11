@@ -1,4 +1,5 @@
 import { CanvasTexture, Mesh, MeshBasicMaterial, PlaneGeometry, SRGBColorSpace } from 'three';
+import { HORIZONTAL_REACH_GAIN } from './hands.js';
 
 export function createXRDiagnostics(camera) {
   const debug = new URLSearchParams(location.search).get('xrdebug') === '1';
@@ -47,7 +48,7 @@ export function createXRDiagnostics(camera) {
       tracking,
       `navigator.xr ${!!navigator.xr} | secure ${window.isSecureContext}`,
       `immersive-vr ${state.supported} | session ${state.session}`,
-      `space ${state.space} | viewer pose ${state.viewerPose} | inputs ${sources.length}`,
+      `space ${state.space} | viewer pose ${state.viewerPose} | inputs ${sources.length} | reach ${HORIZONTAL_REACH_GAIN}x`,
     ];
     sources.forEach((source, i) => {
       const hand = hands.find((item) => item.source === source);
@@ -59,7 +60,7 @@ export function createXRDiagnostics(camera) {
     lines.push(`CPU render ${state.renderMs.toFixed(2)} ms | frame ${state.frameMs.toFixed(2)} ms`);
     if (state.error) lines.push(state.error);
     element.textContent = lines.join('\n');
-    const display = debug ? lines : [tracking, '08:00 · 坐姿手部演示', '食指/中指接近水杯 → 坠床', '拇指与食指在呼叫铃旁捏合 → 安全', '结算时返回页面，可重试后再次进入 VR'];
+    const display = debug ? lines : [tracking, `08:00 · 水平伸展 ${HORIZONTAL_REACH_GAIN} 倍`, '食指/中指接近水杯 → 坠床', '拇指与食指在呼叫铃旁捏合 → 安全', '结算时返回页面，可重试后再次进入 VR'];
     context.clearRect(0, 0, 1024, 512);
     context.fillStyle = 'rgba(8,18,30,0.9)';
     context.fillRect(0, 0, 1024, 512);
