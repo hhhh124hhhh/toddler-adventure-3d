@@ -181,14 +181,17 @@ class PlayerHandsController {
         const box = new THREE.Box3().setFromObject(root);
         const size = box.getSize(new THREE.Vector3());
         // 朝向约定：模型 +Y 指向指尖；若模型明显沿 Z 排布就不要再旋转
-        // 归一化按“手掌可见尺寸 0.16m”，前臂自然延伸出画面外
+        // 归一化按“手掌可见尺寸 0.13m”，前臂自然延伸出画面外
         const palmSpan = Math.max(size.x, size.z) || 1;
-        const scale = 0.16 / palmSpan;
+        const scale = 0.13 / palmSpan;
         root.scale.setScalar(scale);
         root.rotation.x += HAND_GLB_ROT.x;
         root.updateMatrixWorld(true);
         const scaled = new THREE.Box3().setFromObject(root);
-        root.position.y -= scaled.min.y;
+        // 把模型中心对齐到手的落点：精模与程序化占位体在同一位置出现，不会忽高忽低
+        const center = scaled.getCenter(new THREE.Vector3());
+        root.position.x -= center.x;
+        root.position.y -= center.y;
         const holder = new THREE.Group();
         holder.add(root);
         holder.traverse((o) => {
@@ -454,17 +457,21 @@ class PlayerHandsController {
         right.roll = -0.12;
       }
     } else if (act.name === 'takePill') {
-      // 吞药：小手举到嘴边接住药片，停一下再放下
-      const mouth = new THREE.Vector3(0.03, 0.11, -0.06);
+      // 吞药：小手举到嘴边接住药片（凑近镜头，掌心明显变大），停一下再放下
+      const mouth = new THREE.Vector3(0.02, 0.16, 0.14);
       if (t < 0.45) {
         right.pos.lerpVectors(this.base.right.pos, mouth, Math.min(1, t / 0.45));
         right.lambda = 7;
         right.pitch = -0.78;
+        right.yaw = 0.05;
+        right.roll = -0.1;
       } else {
         const back = Math.min(1, (t - 0.45) / 0.5);
         right.pos.lerpVectors(mouth, this.base.right.pos, back);
         right.lambda = 8;
         right.pitch = -0.32;
+        right.yaw = 0.26;
+        right.roll = -0.12;
       }
     }
     return { right, left };

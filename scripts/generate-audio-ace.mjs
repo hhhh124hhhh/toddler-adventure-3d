@@ -87,13 +87,25 @@ function log(...parts) {
   console.log(...parts);
 }
 
-function hasFfmpeg() {
-  try {
-    const r = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore', windowsHide: true });
-    return r.status === 0;
-  } catch {
-    return false;
+/** 定位 ffmpeg：优先 FFMPEG_PATH 环境变量，其次 PATH，最后常见安装目录 */
+function findFfmpeg() {
+  const candidates = [];
+  if (process.env.FFMPEG_PATH) candidates.push(process.env.FFMPEG_PATH);
+  candidates.push('ffmpeg');
+  candidates.push(
+    'D:\\Program Files\\EVCapture\\ffmpeg.exe',
+    'C:\\Program Files\\ffmpeg\\bin\\ffmpeg.exe',
+    'D:\\Program Files\\ffmpeg\\bin\\ffmpeg.exe'
+  );
+  for (const c of candidates) {
+    try {
+      const r = spawnSync(c, ['-version'], { stdio: 'ignore', windowsHide: true });
+      if (r.status === 0) return c;
+    } catch {
+      /* 忽略 */
+    }
   }
+  return null;
 }
 
 async function apiFetch(pathname, { method = 'POST', body = null } = {}) {
@@ -250,8 +262,9 @@ async function main() {
     return 0;
   }
 
-  const useFfmpeg = hasFfmpeg();
-  if (!useFfmpeg) log('[ace] 未检测到 ffmpeg，将直接保存原始音频（体积可能偏大）。');
+  const ffmpegPath = findFfmpeg();
+  if (!ffmpegPath) log('[ace] 未检测到 ffmpeg，将直接保存原始音频（体积可能偏大）。');
+  else log('[ace] ffmpeg：' + ffmpegPath);
 
   let failed = 0;
   for (const track of targets) {
@@ -266,8 +279,8 @@ async function main() {
       log('[ace]   音频路径：' + audioPath);
       const raw = await downloadAudio(audioPath);
       let final = raw;
-      if (useFfmpeg) {
-        const compressed = postprocess(raw, track, 'ffmpeg');
+      if (ffmpegPath) {
+        const compressed = postprocess(raw, track, ffmpegPath);
         if (compressed) {
           final = compressed;
           log('[ace]   已完成响度统一与 112kbps 压缩。');
