@@ -12,6 +12,10 @@ const DEG = Math.PI / 180;
 export function createInput({ renderer, camera, playerRig, pickRoot, limits = {}, onHover, onTrigger }) {
   const dom = renderer.domElement;
   const raycaster = new THREE.Raycaster();
+  // 必须给 raycaster 挂上相机：场景里有 THREE.Sprite（药瓶浮字标签），
+  // Sprite.raycast 会去读 raycaster.camera.matrixWorld，没挂相机就会抛异常，
+  // 整棵场景树的拾取直接中断 —— 表现为“点什么都点不动”。
+  raycaster.camera = camera;
   const pointer = new THREE.Vector2();
   const xrControllers = [];
 

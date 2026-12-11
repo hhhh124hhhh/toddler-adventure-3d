@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>手模型朝向探针</title>
+    <style>
+      html, body { margin: 0; padding: 0; background: #f3efe9; overflow: hidden; }
+      #stage { position: relative; width: 1600px; height: 1200px; }
+      #stage canvas { position: absolute; left: 0; top: 0; display: block; }
+      #gl { z-index: 1; }
+      #labels { z-index: 2; pointer-events: none; }
+    </style>
+  </head>
+  <body>
+    <div id="stage">
+      <canvas id="gl"></canvas>
+      <canvas id="labels"></canvas>
+    </div>
+    <script type="module">
+      import * as THREE from 'three';
+      import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+      import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+
+      const MODEL = '/models/toddler_hand_r.glb';
+      const CANVAS_W = 1600, CANVAS_H = 1200, COLS = 4, ROWS = 3;
+      const CW = CANVAS_W / COLS, CH = CANVAS_H / ROWS;
+
+      const CANDS = [
+        { id: 'A', e: [0, 0, 0] },
+        { id: 'B', e: [-90, 0, 0] },
+        { id: 'C', e: [0, 0, -90] },
+        { id: 'D', e: [0, 0, 90] },
+        { id: 'E', e: [90, 0, 0] },
+        { id: 'F', e: [-90, 90, 0] },
+        { id: 'G', e: [90, 0, 90] },
+        { id: 'H', e: [-90, 0, 90] },
+        { id: 'I', e: [0, -90, 0] },
+        { id: 'J', e: [45, 0, 0] },
+        { id: 'K', e: [-45, 0, 0] },
+        { id: 'L', e: [0, 45, 0] },
+      ];
+
+      const glCanvas = document.getElementById('gl');
+      const labelCanvas = document.getElementById('labels');
+      glCanvas.width = CANVAS_W; glCanvas.height = CANVAS_H;
+      labelCanvas.width = CANVAS_W; labelCanvas.height = CANVAS_H;
+
+      const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, preserveDrawingBuffer: true });
+      renderer.setPixelRatio(1);
+      renderer.setSize(CANVAS_W, CANVAS_H, false);
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.setScissorTest(true);
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0xf3efe9);
+
+      // 第一人称视角：相机在原点，朝 -Z 看
+      const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 100);
+      camera.position.set(0, 0, 0);
+      camera.lookAt(0, 0, -1);
+
+      scene.add(new THREE.HemisphereLight(0xffffff, 0xb8a898, 1.8));
+      const sun = new THREE.DirectionalLight(0xffffff, 2.4);
+      sun.position.set(2, 4, 2);
+      scene.add(sun);
+      const fill = new THREE.DirectionalLight(0xffffff, 1.0);
+      fill.position.set(-3, -1, 1);
+      scene.add(fill);
+
+      const pivot = new THREE.Object3D();
+      pivot.position.set(0, 0, -0.5);   // 手放在眼前 0.5m
+      scene.add(pivot);
+
+      const labelCtx = labelCanvas.getContext('2d');
+      function drawLabel(i, text) {
+        const col = i % COLS, row = Math.floor(i / COLS);
+        const x = col * CW + 14, y = row * CH + 12;
+        labelCtx.font = 'bold 26px "Courier New", monospace';
+        labelCtx.textBaseline = 'top';
+        const w = labelCtx.measureText(text).width;
+        labelCtx.fillStyle = 'rgba(255,255,255,0.92)';
+        labelCtx.fillRect(x - 8, y - 6, w + 16, 36);
+        labelCtx.lineWidth = 3;
+        labelCtx.strokeStyle = '#111';
+        labelCtx.strokeText(text, x, y);
+        labelCtx.fillStyle = '#111';
+        labelCtx.fillText(text, x, y);
+      }
+
+      const loader = new GLTFLoader();
+      loader.setMeshoptDecoder(MeshoptDecoder);
+      loader.load(
+        MODEL,
+        (gltf) => {
+          const root = gltf.scene;
+          pivot.add(root);
+          root.updateMatrixWorld(true);
+
+          // 居中 + 统一缩放到最大跨度 0.35m
+          const box = new THREE.Box3().setFromObject(root);
+          const size = box.getSize(new THREE.Vector3());
+          const maxSpan = Math.max(size.x, size.y, size.z) || 1;
+          root.scale.setScalar(0.35 / maxSpan);
+          root.updateMatrixWorld(true);
+          const center = new THREE.Box3().setFromObject(root).getCenter(new THREE.Vector3());
+          root.position.sub(center);
+          root.updateMatrixWorld(true);
+
+          const info = [];
+          CANDS.forEach((c, i) => {
+            pivot.rotation.set(
+              THREE.MathUtils.degToRad(c.e[0]),
+              THREE.MathUtils.degToRad(c.e[1]),
+              THREE.MathUtils.degToRad(c.e[2]),
+              'XYZ',
+            );
+            pivot.updateMatrixWorld(true);
+
+            const col = i % COLS, row = Math.floor(i / ROWS);
+            const x = col * CW;
+            const y = (ROWS - 1 - row) * CH;   // canvas y 轴向下
+            renderer.setViewport(x, y, CW, CH);
+            renderer.setScissor(x, y, CW, CH);
+            renderer.render(scene, camera);
+
+            const text = c.id + ' ' + c.e.join(',');
+            drawLabel(i, text);
+            info.push({ id: c.id, euler: c.e, label: text });
+          });
+
+          window.__info = { model: MODEL, cells: info, count: info.length };
+          window.__ready = true;
+        },
+        undefined,
+        (err) => {
+          window.__err = String(err && err.stack ? err.stack : err);
+          window.__ready = 'error';
+        },
+      );
+    </script>
+  </body>
+</html>

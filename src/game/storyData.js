@@ -22,11 +22,7 @@ export const BED = {
   length: 2.0,
   mattressTop: 0.68,
   headTop: 1.15,
-  // GLB 床体不含护栏。模型长轴在 X，场景床长沿 Z，故转 -90°（床头朝 +Z 的床头墙）；
-  // 非等比铺满设计尺寸：模型偏短胖，等比缩放会让床垫面掉到 0.57m，摆在其上的果盘 / 药勺 / 呼叫铃全部悬空
-  glbPath: '/models/hospital_bed.glb',
-  glbRotYDeg: -90,
-  glbFit: 'stretch',
+  // GLB 床体的路径 / 缩放 / 朝向统一在 src/world/modelConfig.js 里登记
 };
 
 /** 右侧金属护栏：x = 0.54m，拉起 y = 0.94m / 放下 y = 0.42m */
@@ -36,51 +32,40 @@ export const BEDRAIL = {
   downY: 0.42,
   zMin: -1.0,
   zMax: 0.08,
-  // 独立护栏资产。按高度等比缩放：模型比占位体细长，按长度缩会顶到玩家视线以上、挡住床头柜上的道具
-  glbPath: '/models/bedrail.glb',
-  glbRotYDeg: 90,
-  glbFit: 'height',
+  // GLB 护栏的路径 / 缩放 / 朝向统一在 src/world/modelConfig.js 里登记
 };
 
 /** 右侧床头柜：中心 (0.94, 0, 0.12)，顶面高 0.72m */
 export const CABINET = {
   position: [0.94, 0, 0.12],
   size: [0.36, 0.72, 0.4],
-  // 必须按高度缩放：顶面 0.72m 上摆着水杯与药瓶，缩矮了道具会悬空
-  glbPath: '/models/nightstand.glb',
-  glbRotYDeg: 0,
-  glbFit: 'height',
+  // GLB 床头柜的路径 / 缩放 / 朝向统一在 src/world/modelConfig.js 里登记
 };
 
 /**
  * 场景级美术资源入口。
  *   wallTexture：2D 墙面贴图（public/textures/ 下），加载失败自动回退纯色墙面；
- *   其余家具 / 道具的 GLB 入口见 BED / BEDRAIL / CABINET / PROPS / FRUIT_ITEMS 的 glbPath。
+ *   家具 / 道具 / 角色的 GLB 入口见 src/world/modelConfig.js。
  */
 export const ART = {
   wallTexture: '/textures/ward_wall.png',
 };
 
 /**
- * 核心道具组。glbPath 指向 public/models/ 下的压缩模型，通过 roomBuilder.loadFittedModel 热替换占位体。
- * 可选字段：
- *   glbFit      'height'（默认，按 size[1] 缩放）| 'max'（按最长边缩放，扁平物用）
- *   glbFitSize  覆盖缩放目标尺寸（米）
- *   glbRotYDeg  绕 Y 轴旋转（度）
+ * 核心道具组。这里只保留玩法语义（位置 / 尺寸 / 标签 / 显隐）；
+ * GLB 的路径 / 缩放 / 朝向统一在 src/world/modelConfig.js 里登记。
  * anchor: 'base' = position 为底面中心；'center' = position 为几何中心。
  */
 export const PROPS = {
   call_bell: {
-    glbPath: '/models/call_bell.glb',
-    position: [0.48, 0.84, 0.34],
+    // 呼叫铃放在床头柜上（柜面 0.72m）：原来摆在床边是悬空的，柜面上也更顺手
+    position: [0.8, 0.745, 0.25],
     anchor: 'center',
     size: [0.07, 0.05, 0.07],
     label: '红色呼叫铃',
   },
   bear_mug: {
     glbPath: '/models/bear_mug.glb',
-    glbFitSize: 0.095, // 模型带把手，按 0.11m 高缩放会宽到 15cm
-    glbRotYDeg: -71, // 小熊图案转向坐在床上的玩家
     position: [0.9, 0.72, 0.14],
     anchor: 'base',
     size: [0.08, 0.11, 0.08],
@@ -88,25 +73,24 @@ export const PROPS = {
     label: '小熊陶瓷水杯',
   },
   mug_shards: {
-    glbPath: '/models/mug_shards.glb',
-    glbFit: 'max', // 扁平物按高度缩会缩成一小团
-    // 床头柜按高度缩放后比占位体宽（0.57 × 0.56m），碎片要落在柜子前方的空地上
-    position: [0.95, 0.01, -0.45],
+    // 碎片落在床头柜正前方的地面上：既在破晓镜头的视线里（原来在 z=-0.95 太远太偏，
+    // 在画面里小到看不见），又正好被窗光照亮
+    position: [1.05, 0.02, 0.45],
     anchor: 'center',
-    size: [0.3, 0.02, 0.26],
+    size: [0.42, 0.06, 0.36],
     text: '要好好的',
     label: '水杯碎片（杯底朝上）',
   },
   fruit_tray: {
-    glbPath: '/models/fruit_tray.glb',
-    glbFit: 'max',
-    position: [0.02, 0.86, -0.02],
+    // 果盘放在「妈妈的手能够到、玩家也看得清」的位置：
+    // 护栏内侧、离眼约 0.65m、略低于视线。妈妈站在护栏外侧把盘子递进来，
+    // characters.js 会让盘子每帧跟着妈妈的手走（她端着的，而不是凭空浮着）。
+    position: [0.18, 0.9, -0.16],
     anchor: 'center',
     size: [0.34, 0.1, 0.34],
     label: '妈妈递来的果盘',
   },
   med_bottle: {
-    glbPath: '/models/med_bottle.glb',
     position: [0.8, 0.72, -0.02],
     anchor: 'base',
     size: [0.06, 0.1, 0.06],
@@ -114,39 +98,40 @@ export const PROPS = {
     label: '床头柜上的药瓶',
   },
   pill_spoon: {
-    glbPath: '/models/pill_spoon.glb',
-    glbFit: 'max',
-    position: [0.12, 0.92, 0.02],
+    // 药勺在妈妈举着的高度（略高于视线、护栏内侧），跟着她的手走
+    position: [0.24, 1.04, -0.27],
     anchor: 'center',
     size: [0.05, 0.03, 0.16],
-    label: '递到嘴边的药勺',
+    label: '妈妈举着的药勺',
   },
 };
 
-/** 果盘子项：offset = [x, 距盘面高度, z]（相对果盘中心），同样支持 glbPath */
+/** 果盘子项：offset = [x, 距盘面高度, z]（相对果盘中心） */
 export const FRUIT_ITEMS = {
+  // 三颗水果必须在"屏幕方向"上真正分开：盘子接近平视时，
+  // 深度只差几厘米的水果会投影到同一块屏幕上互相抢点击
+  // （玩家点芒果会被判成点葡萄 —— 操作杀）。
+  // 现在按 远-左 / 近-中 / 右-中 三角摆开。
   fruit_watermelon: {
-    glbPath: '/models/fruit_watermelon.glb',
-    offset: [-0.07, 0, -0.02],
+    offset: [-0.08, 0, -0.13],
     size: [0.14, 0.09, 0.06],
     label: '切得极大的带籽西瓜块',
   },
   fruit_grape: {
-    glbPath: '/models/fruit_grape.glb',
-    offset: [0.03, 0, 0.05],
+    offset: [0.01, 0, 0.13],
     size: [0.05, 0.05, 0.05],
     label: '饱满紫红色整颗大葡萄',
   },
   fruit_mango: {
-    glbPath: '/models/fruit_mango.glb',
-    offset: [0.085, 0, -0.045],
+    offset: [0.1, 0, 0.04],
     size: [0.07, 0.04, 0.056],
     label: '明黄色芒果块',
   },
   push_away_zone: {
-    glbPath: null,
-    offset: [0, 0, 0.155],
-    size: [0.2, 0.01, 0.07],
+    // 立在果盘左前沿（不再被妈妈的身体挡住，也不会压住西瓜）：
+    // 立起来、正面朝玩家，玩家一眼能看见"可以推开"
+    offset: [-0.14, 0, 0.1],
+    size: [0.28, 0.11, 0.04],
     label: '推开果盘（拒绝）',
   },
 };
@@ -175,7 +160,7 @@ export const STORY = {
     label: '上午 · 妈妈喂水果',
     railUp: true,
     visible: ['fruit_tray'],
-    hidden: ['mug_shards', 'med_bottle', 'pill_spoon'],
+    hidden: ['mug_shards', 'med_bottle', 'pill_spoon', 'call_bell'],
     subtitle: '妈妈端来果盘：“萌萌醒啦，来，吃点水果。”',
     pushLine: '你摇着头把大块西瓜、整颗葡萄和芒果都推开了。妈妈愣了一下，立刻明白过来去切小丁了。',
     /** 误食后按水果区分险情：卡住气管 / 急性喉头水肿（点中果盘本体时走 default） */
@@ -209,7 +194,7 @@ export const STORY = {
     label: '黄昏 · 极度疲惫',
     railUp: true,
     visible: ['bear_mug', 'med_bottle', 'pill_spoon'],
-    hidden: ['mug_shards', 'fruit_tray'],
+    hidden: ['mug_shards', 'fruit_tray', 'call_bell'],
     subtitle: '傍晚，疲惫不堪的妈妈摸黑从床头柜倒出一粒白药片递到你嘴边……',
     verifyLine: '你眯起眼睛看清了瓶身红字——【成人降压药】。这绝不是给你吃的。',
     knockLine: '你一把打翻了药勺。妈妈惊醒，看着那瓶降压药，后怕得紧紧抱住了你。',
@@ -230,7 +215,7 @@ export const STORY = {
     label: '破晓 · 你活下来了',
     railUp: true,
     visible: [],
-    hidden: ['fruit_tray', 'med_bottle', 'pill_spoon'],
+    hidden: ['fruit_tray', 'med_bottle', 'pill_spoon', 'call_bell'],
     subtitle: '天亮了。',
   },
 };
@@ -258,7 +243,7 @@ export const ENDING = {
   title: '心房 · 24小时自救',
   subtitle: '越是熟悉安全的地方，越藏着大人看不见的险境。',
   start: '睁开眼 · 08:00',
-  cupBrokenIntro: '妈妈把你轻轻抱到床沿。你的目光落在地板上那块没有碎掉的杯底……',
+  cupBrokenIntro: '妈妈把你轻轻抱到床沿。你们一起看着地板上那块碎掉的杯底……',
   cupIntactIntro: '晨光里，妈妈把床头柜上的小熊水杯轻轻翻了过来……',
   /**
    * 留白呼吸式逐句淡入（单位：秒）。

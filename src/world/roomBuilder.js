@@ -4,6 +4,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { ROOM, BED, BEDRAIL, CABINET, PROPS, FRUIT_ITEMS, ART, PLAYER } from '../game/storyData.js';
 import { loadGlb } from './modelSource.js';
+import { MODEL_CONFIG, modelConfig, targetHeightOf } from './modelConfig.js';
 
 // 模型经 gltf-transform 压缩：meshopt 几何 + WebP 贴图，必须挂解码器
 const gltfLoader = new GLTFLoader();
@@ -20,51 +21,120 @@ function tagModel(holder, size) {
 }
 
 /**
- * GLB 居中归一化加载器（V2Fun 模型热替换入口）。
- *   - 可选绕 Y 轴旋转 opts.rotYDeg（度），旋转后再量包围盒；
- *   - opts.fit = 'height'（默认，按 targetHeightM 等比缩放到指定高度）
- *                'max'（按最长边缩放到 targetHeightM，用于果盘 / 碎片这类扁平物）；
- *   - 把模型包围盒中心移到原点，缩放后的尺寸记在 holder.userData.modelSize，
- *     调用方用 seatModel() 把模型底面贴到需要的高度；
- *   - glbPath 为空 / 加载失败时返回 fallback()，永不抛错、不阻塞场景。
+ * GLB 精模统一加载器（配置来自 src/world/modelConfig.js）。
+ *   - 旋转：cfg.rotationY（度），先绕 Y 转好再量包围盒，宽度/深度不会随缩放轴错位；
+ *   - 缩放模式 cfg.fit：
+ *       'height'（默认，按目标高度等比）| 'width'（按水平最大宽度等比）
+ *       'max'（按最长边等比）| 'size'（三轴分别铺满目标包围盒，仅小道具用）；
+ *   - 模型包围盒中心移到原点，缩放后的真实尺寸记在 holder.userData.modelSize，
+ *     调用方用 seatModel() 把底面贴到需要的高度；
+ *   - cfg.doubleSide：AI 生成模型绕序不统一，统一双面渲染，正面不出现黑面、射线也打得中；
+ *   - 加载失败返回 fallback() 并打印单行提示，永不抛错、不阻塞场景。
  */
-export function loadFittedModel(glbPath, targetHeightM, fallback = () => null, opts = {}) {
+export function loadFittedModel(cfg, fallback = () => null, opts = {}) {
   return new Promise((resolve) => {
-    if (!glbPath) {
+    if (!cfg?.path) {
       resolve(fallback());
       return;
     }
     loadGlb(
       gltfLoader,
-      glbPath,
+      cfg.path,
       (gltf) => {
         const root = gltf.scene;
-        if (opts.rotYDeg) root.rotation.y = THREE.MathUtils.degToRad(opts.rotYDeg);
-        root.updateMatrixWorld(true);
-        const box = new THREE.Box3().setFromObject(root);
-        const size = box.getSize(new THREE.Vector3());
-        const center = box.getCenter(new THREE.Vector3());
-        const span =
-          opts.fit === 'max' ? Math.max(size.x, size.y, size.z) : size.y || Math.max(size.x, size.z) || 1;
-        const scale = targetHeightM / (span || 1);
-        root.scale.setScalar(scale);
-        root.position.copy(center).multiplyScalar(-scale);
+
+        // ① 先摆朝向，再按世界轴量尺寸
+        //    绕 Y 转 90° 会把模型的宽 / 深对调：先量后转会让 stretch 模式把
+        //    床 / 护栏 / 水杯拉错方向（护栏曾因此横着躺在床边，Z 向跨距只剩 0.06m）
+        const pivot = new THREE.Group();
+        if (cfg.rotationY) pivot.rotation.y = THREE.MathUtils.degToRad(cfg.rotationY);
+        pivot.add(root);
+        pivot.updateMatrixWorld(true);
+        const pivotSize = new THREE.Box3().setFromObject(pivot).getSize(new THREE.Vector3());
+
+        // ② 缩放：所有尺寸换算都基于旋转后的世界轴
+        const fit = cfg.fit ?? 'height';
+        const target = opts.target ?? targetHeightOf(cfg) ?? 0.1;
+        let scale;
+        if (fit === 'size' || fit === 'stretch') {
+          // 三轴分别铺满目标包围盒（'stretch' 是家具专用别名）：
+          // 把 AI 生成的比例拉回设计尺寸，床 / 护栏 / 床头柜的基准高度才不会漂
+          const t = cfg.size ?? [target, target, target];
+          scale = new THREE.Vector3(
+            t[0] / (pivotSize.x || 1),
+            t[1] / (pivotSize.y || 1),
+            t[2] / (pivotSize.z || 1)
+          );
+        } else {
+          const span =
+            fit === 'max'
+              ? Math.max(pivotSize.x, pivotSize.y, pivotSize.z)
+              : fit === 'width'
+                ? Math.max(pivotSize.x, pivotSize.z)
+                : pivotSize.y || Math.max(pivotSize.x, pivotSize.z) || 1;
+          const s = target / (span || 1);
+          scale = new THREE.Vector3(s, s, s);
+        }
+
+        // ③ 缩放 + 旋转分层：scaled 负责尺寸，pivot 负责朝向，互不干扰
+        const scaled = new THREE.Group();
+        scaled.scale.copy(scale);
+        scaled.add(pivot);
+        scaled.updateMatrixWorld(true);
+
+        // ④ 居中到原点（按缩放后的实际包围盒）
+        const scaledBox = new THREE.Box3().setFromObject(scaled);
+        const scaledCenter = scaledBox.getCenter(new THREE.Vector3());
+        scaled.position.sub(scaledCenter);
+
         const holder = new THREE.Group();
-        holder.add(root);
-        holder.traverse((o) => {
-          if (o.isMesh) {
-            o.castShadow = true;
-            o.receiveShadow = true;
-          }
-        });
-        resolve(tagModel(holder, size.clone().multiplyScalar(scale)));
+        holder.add(scaled);
+        prepareGlbMeshes(holder, cfg);
+        resolve(tagModel(holder, scaledBox.getSize(new THREE.Vector3())));
       },
       (err) => {
-        console.warn(`[roomBuilder] GLB 加载失败，回退占位体：${glbPath}`, err?.message ?? err);
+        console.warn(`[roomBuilder] GLB 加载失败，回退占位体：${cfg.path}`, err?.message ?? err);
         resolve(fallback());
       }
     );
   });
+}
+
+/**
+ * GLB 网格通用处理：
+ *   - 阴影开关；
+ *   - cfg.doubleSide 时统一双面（AI 模型正反面绕序不一致，单面会发黑、射线打不中）；
+ *   - 材质与贴图共享，避免重复上传显存。
+ */
+function prepareGlbMeshes(holder, cfg) {
+  holder.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    if (!cfg?.doubleSide) return;
+    const fix = (m) => {
+      if (!m) return;
+      if (Array.isArray(m)) m.forEach(fix);
+      else if (m.side !== THREE.DoubleSide) {
+        m.side = THREE.DoubleSide;
+        m.needsUpdate = true;
+      }
+    };
+    fix(o.material);
+  });
+  return holder;
+}
+
+/**
+ * 递归把 pickId 同步到 GLB 的所有子节点：
+ * 换精模后射线命中的是 GLB 内部 Mesh，靠父链找 pickId 虽然也能命中，
+ * 但显式写入可保证任何深度、任何挂载方式都能稳定拾取。
+ */
+export function syncPickId(root, pickId) {
+  root.traverse((o) => {
+    o.userData.pickId = pickId;
+  });
+  return root;
 }
 
 /**
@@ -76,61 +146,69 @@ export function loadFittedModel(glbPath, targetHeightM, fallback = () => null, o
  *   - 底面落地（y = 0）、水平居中，方便直接挂到家具组上；
  *   - 加载失败返回 fallback()，永不抛错、不阻塞场景。
  */
-export function loadFurnitureModel(glbPath, target, fallback = () => null, opts = {}) {
+export function loadFurnitureModel(cfg, target, fallback = () => null, opts = {}) {
   return new Promise((resolve) => {
-    if (!glbPath) {
+    if (!cfg?.path) {
       resolve(fallback());
       return;
     }
     loadGlb(
       gltfLoader,
-      glbPath,
+      cfg.path,
       (gltf) => {
         const root = gltf.scene;
-        // 先在模型自身坐标里量尺寸：缩放作用在局部轴上，旋转必须放在外层，否则宽 / 深会跟着旋转轴错位
         root.updateMatrixWorld(true);
-        const box = new THREE.Box3().setFromObject(root);
-        const size = box.getSize(new THREE.Vector3());
-        const center = box.getCenter(new THREE.Vector3());
-        // 旋转 90° 的整数倍时，局部 X 对应世界 Z、局部 Z 对应世界 X
-        const quarter = Math.abs(Math.round((opts.rotYDeg || 0) / 90)) % 2 === 1;
-        const tw = quarter ? target.depth : target.width;
-        const td = quarter ? target.width : target.depth;
+        // ① 先摆朝向（cfg.rotationY 优先，其次旧的 opts.rotYDeg），再按世界轴量尺寸
+        const pivot = new THREE.Group(); // 承载旋转
+        pivot.rotation.y = THREE.MathUtils.degToRad(opts.rotYDeg ?? cfg.rotationY ?? 0);
+        pivot.add(root);
+        pivot.updateMatrixWorld(true);
+        const size = new THREE.Box3().setFromObject(pivot).getSize(new THREE.Vector3());
+        // ② 缩放
         const scale = new THREE.Vector3(1, 1, 1);
-        if (opts.fit === 'height') scale.setScalar(target.height / (size.y || 1));
-        else if (opts.fit === 'width') scale.setScalar(tw / (size.x || 1));
-        else if (opts.fit === 'depth') scale.setScalar(td / (size.z || 1));
-        else if (opts.fit === 'stretch') {
+        if (cfg.fit === 'height') scale.setScalar(target.height / (size.y || 1));
+        else if (cfg.fit === 'width') scale.setScalar(target.width / (size.x || 1));
+        else if (cfg.fit === 'depth') scale.setScalar(target.depth / (size.z || 1));
+        else if (cfg.fit === 'stretch') {
           // 非等比铺满目标包围盒：模型比例与设计尺寸差得多时，宁可轻微变形也要保住玩法层依赖的尺寸
           //（病床的床垫高度、床头柜顶面高度都是道具摆位的基准）
-          scale.set(tw / (size.x || 1), target.height / (size.y || 1), td / (size.z || 1));
+          scale.set(
+            target.width / (size.x || 1),
+            target.height / (size.y || 1),
+            target.depth / (size.z || 1)
+          );
         } else {
           scale.setScalar(
-            Math.min(tw / (size.x || 1), target.height / (size.y || 1), td / (size.z || 1))
+            Math.min(
+              target.width / (size.x || 1),
+              target.height / (size.y || 1),
+              target.depth / (size.z || 1)
+            )
           );
         }
-        root.scale.copy(scale);
-        root.position.set(-center.x * scale.x, -box.min.y * scale.y, -center.z * scale.z);
-        const pivot = new THREE.Group(); // 承载旋转
-        pivot.rotation.y = THREE.MathUtils.degToRad(opts.rotYDeg || 0);
-        pivot.add(root);
+        // ③ 缩放组负责尺寸，pivot 负责朝向
+        const scaled = new THREE.Group();
+        scaled.scale.copy(scale);
+        scaled.add(pivot);
+        scaled.updateMatrixWorld(true);
         const holder = new THREE.Group();
-        holder.add(pivot);
+        holder.add(scaled);
         holder.updateMatrixWorld(true);
-        // 旋转后重新水平居中（底面高度不受绕 Y 轴旋转影响）
+        // ④ 旋转 / 缩放后重新水平居中 + 底面落地（底面高度不受绕 Y 轴旋转影响）
         const rotated = new THREE.Box3().setFromObject(holder);
         const rotatedCenter = rotated.getCenter(new THREE.Vector3());
-        pivot.position.set(-rotatedCenter.x, 0, -rotatedCenter.z);
+        scaled.position.set(-rotatedCenter.x, -rotated.min.y, -rotatedCenter.z);
         holder.traverse((o) => {
           if (o.isMesh) {
             o.castShadow = true;
             o.receiveShadow = true;
           }
         });
+        prepareGlbMeshes(holder, cfg);
         resolve(tagModel(holder, rotated.getSize(new THREE.Vector3())));
       },
       (err) => {
-        console.warn(`[roomBuilder] 家具 GLB 加载失败，回退占位体：${glbPath}`, err?.message ?? err);
+        console.warn(`[roomBuilder] 家具 GLB 加载失败，回退占位体：${cfg.path}`, err?.message ?? err);
         resolve(fallback());
       }
     );
@@ -351,16 +429,17 @@ function curtainMesh(width, height, material) {
 
 /** 圆形刻字贴图（杯底“要好好的”） */
 function inscriptionTexture(text) {
-  return canvasTexture(256, 256, (g, w, h) => {
+  return canvasTexture(512, 512, (g, w, h) => {
     g.fillStyle = '#fffaf2';
     g.fillRect(0, 0, w, h);
     g.strokeStyle = '#e3cdb0';
-    g.lineWidth = w * 0.03;
+    g.lineWidth = w * 0.022;
     g.beginPath();
-    g.arc(w / 2, h / 2, w * 0.43, 0, Math.PI * 2);
+    g.arc(w / 2, h / 2, w * 0.45, 0, Math.PI * 2);
     g.stroke();
     g.fillStyle = '#3b2a1c';
-    g.font = `bold ${Math.floor(w * 0.2)}px ${FONT}`;
+    // 四个字要占满圆盘：字号 0.21w × 4 字 ≈ 0.84w
+    g.font = `bold ${Math.floor(w * 0.21)}px ${FONT}`;
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     g.fillText(text, w / 2, h / 2 + w * 0.01);
@@ -569,24 +648,24 @@ function buildMango() {
 }
 
 function buildPushAwayZone() {
-  const tex = canvasTexture(512, 176, (c, w, h) => {
+  const tex = canvasTexture(512, 200, (c, w, h) => {
     c.clearRect(0, 0, w, h);
-    c.fillStyle = 'rgba(255, 138, 76, 0.72)';
+    c.fillStyle = 'rgba(255, 122, 58, 0.88)';
     c.beginPath();
-    c.roundRect(6, 6, w - 12, h - 12, 34);
+    c.roundRect(6, 6, w - 12, h - 12, 40);
     c.fill();
-    c.strokeStyle = 'rgba(255, 255, 255, 0.95)';
-    c.lineWidth = 6;
+    c.strokeStyle = 'rgba(255, 255, 255, 0.98)';
+    c.lineWidth = 8;
     c.stroke();
     c.fillStyle = '#ffffff';
-    c.font = `bold 76px ${FONT}`;
+    c.font = `bold 82px ${FONT}`;
     c.textAlign = 'center';
     c.textBaseline = 'middle';
-    c.fillText('✋ 推开', w / 2, h / 2 + 4);
+    c.fillText('✋ 不要 · 推开', w / 2, h / 2 + 4);
   });
   // 贴在盘沿的扁平提示标签：朝上并略向玩家倾斜，不遮挡水果
   const tab = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.2, 0.07),
+    new THREE.PlaneGeometry(0.28, 0.11),
     new THREE.MeshBasicMaterial({
       map: tex,
       transparent: true,
@@ -595,8 +674,9 @@ function buildPushAwayZone() {
       depthWrite: false,
     })
   );
-  tab.rotation.x = -Math.PI / 2 + 0.3;
-  tab.position.y = 0.006;
+  tab.rotation.x = -0.85; // 几乎立起来、正面朝玩家（平躺会被盘沿挡住）
+  // 抬到果盘拾取盒之上：不然从床上看过去，射线先撞到果盘本体，点「推开」会判成吃水果
+  tab.position.y = 0.088;
   tab.userData.noShadow = true;
   const g = new THREE.Group();
   g.add(tab);
@@ -626,19 +706,32 @@ function buildFruitTray() {
     const item = new THREE.Group();
     item.name = id;
     item.userData.pickId = id;
-    item.position.set(cfg.offset[0], plateTop + cfg.offset[1], cfg.offset[2]);
+    // 「推开」标签站在盘面上（标签自身已抬高），不挡水果的点击视线
+    const lift = id === 'push_away_zone' ? 0 : 0;
+    item.position.set(cfg.offset[0], plateTop + cfg.offset[1] + lift, cfg.offset[2]);
     const placeholder = builders[id]();
     item.add(placeholder);
     if (id !== 'push_away_zone') addPickProxy(item, cfg.size); // 推开区本身就是一块大标签，无需代理
     g.add(item);
-    if (cfg.glbPath) {
-      const fit = cfg.glbFit ?? 'height';
-      const target = cfg.glbFitSize ?? (fit === 'max' ? Math.max(cfg.size[0], cfg.size[2]) : cfg.size[1]);
-      loadFittedModel(cfg.glbPath, target, () => null, { fit, rotYDeg: cfg.glbRotYDeg }).then((model) => {
+    const mcfg = modelConfig(id);
+    if (mcfg?.path) {
+      loadFittedModel(mcfg, () => null).then((model) => {
         if (!model) return; // 保持占位体
         item.remove(placeholder);
         seatModel(model, 0); // 水果底面落在盘面上
+        syncPickId(model, id);
         item.add(model);
+        // 拾取代理按水果真实尺寸收紧：点芒果不会判成旁边的葡萄（剧情分支靠这个区分）
+        const proxy = item.children.find((o) => o.isMesh && o.userData.noShadow);
+        if (proxy) {
+          const s = model.userData.modelSize;
+          proxy.geometry = new THREE.BoxGeometry(
+            Math.max(s.x, 0.025) * 0.92,
+            Math.max(s.y, 0.025) * 0.92,
+            Math.max(s.z, 0.025) * 0.92
+          );
+          proxy.position.set(0, s.y / 2, 0);
+        }
       });
     }
   }
@@ -742,21 +835,35 @@ function addMugInscription(model, text) {
   model.add(face);
 }
 
-/** 碎片中央杯底的刻字：朝上，绕 Y 轴转到结局视线下正向可读 */
-function addShardsInscription(model, text, offset = [0, 0]) {
+/**
+ * 碎片中央杯底的刻字：朝上，绕 Y 轴转到结局视线下正向可读。
+ * 半径用配置值（decalRadius）：碎片堆上那四个字是全场高潮，必须一眼读出来，
+ * 不能缩成一小团看不清的灰点。
+ */
+function addShardsInscription(model, text, offset = [0, 0], cfg = null) {
   const flat = measureFlatRadius(model, offset[0], offset[1], 0.002, 0.12);
   if (!flat) return;
   const group = new THREE.Group();
-  group.rotation.set(0, -1.66, 0); // 与占位体一致：刻字朝向结局视线（从床沿俯视地面）时保持正向可读
+  // 刻字朝向结局机位（相机在 +X / +Z 角落俯视地面）
+  group.rotation.set(0, cfg?.decalRotation ?? -2.71, 0);
+  const radius = cfg?.decalRadius ?? flat.r * 0.96;
+  const tex = inscriptionTexture(text);
   const face = new THREE.Mesh(
-    new THREE.CircleGeometry(flat.r * 0.96, 32),
-    new THREE.MeshStandardMaterial({ map: inscriptionTexture(text), roughness: 0.55 })
+    new THREE.CircleGeometry(radius, 48),
+    new THREE.MeshStandardMaterial({
+      map: tex,
+      roughness: 0.55,
+      emissive: 0xffffff,
+      emissiveMap: tex,
+      emissiveIntensity: 0.28, // 破晓的斜光下也要看清那四个字
+    })
   );
   face.rotation.x = -Math.PI / 2;
   face.position.y = 0.0006;
   face.userData.noShadow = true;
   group.add(face);
-  group.position.set(offset[0], flat.y, offset[1]);
+  // 抬高 1.2cm：压在碎片之上，避免被某一块碎瓷压住一个字
+  group.position.set(offset[0], flat.y + 0.012, offset[1]);
   model.add(group);
 }
 
@@ -787,7 +894,10 @@ function addBottleLabel(model, text, propPosition) {
 
 const GLB_DECORATORS = {
   bear_mug: (model, cfg) => addMugInscription(model, cfg.text),
-  mug_shards: (model, cfg) => addShardsInscription(model, cfg.text, cfg.glbDecalOffset),
+  mug_shards: (model, cfg) => {
+    const scfg = modelConfig('mug_shards');
+    addShardsInscription(model, cfg.text, scfg?.decalOffset ?? [0, 0], scfg);
+  },
   med_bottle: (model, cfg) => addBottleLabel(model, cfg.text, cfg.position),
 };
 
@@ -805,8 +915,9 @@ function swapTrayPlate(placeholder, model, cfg) {
   for (const child of placeholder.children) {
     if (child === plate) continue;
     if (child.name === 'push_away_zone') {
-      // “推开”标签挪到碗沿外侧，否则会被碗壁挡住
-      child.position.set(0, bottomY + size.y * 0.45, radius + 0.035);
+      // “推开”标签立在果盘左前沿：正面朝镜头，既不被盘沿挡、
+      // 不被妈妈的身体挡住，也不压在西瓜上（会抢走水果的点击）
+      child.position.set(-radius * 0.82, bottomY + size.y * 0.45 + 0.052, radius * 0.58);
     } else {
       child.position.y = fruitY;
     }
@@ -924,12 +1035,12 @@ export function buildWard(scene) {
     wheel.castShadow = true;
     bedGroup.add(wheel);
   }
-  if (BED.glbPath) {
+  const bedCfg = modelConfig('hospital_bed');
+  if (bedCfg?.path) {
     loadFurnitureModel(
-      BED.glbPath,
+      bedCfg,
       { width: BED.width, height: BED.headTop, depth: BED.length },
-      () => null,
-      { rotYDeg: BED.glbRotYDeg, fit: BED.glbFit }
+      () => null
     ).then((model) => {
       if (!model) return; // 保持占位体
       bedGroup.clear();
@@ -964,18 +1075,19 @@ export function buildWard(scene) {
   // 床架上的固定导柱
   addCyl(group, 0.014, 0.014, 0.34, metal, BEDRAIL.x, 0.4, railMidZ - 0.3);
   addCyl(group, 0.014, 0.014, 0.34, metal, BEDRAIL.x, 0.4, railMidZ + 0.3);
-  if (BEDRAIL.glbPath) {
+  const railCfg = modelConfig('bedrail');
+  if (railCfg?.path) {
     loadFurnitureModel(
-      BEDRAIL.glbPath,
+      railCfg,
       { width: 0.06, height: 0.38, depth: railLen },
-      () => null,
-      { rotYDeg: BEDRAIL.glbRotYDeg, fit: BEDRAIL.glbFit }
+      () => null
     ).then((model) => {
       if (!model) return; // 保持占位体
       railGroup.remove(railParts);
       model.position.set(0, -0.36, railMidZ); // 底面贴齐护栏下沿
       // 拾取代理跟着模型实际长度收窄，避免点到没有护栏的空处（loop 的连点加宽仍然叠加在几何体上）
       railProxy.geometry = new THREE.BoxGeometry(0.06, 0.4, model.userData.modelSize.z);
+      syncPickId(model, 'bedrail');
       railGroup.add(model);
     });
   }
@@ -1006,12 +1118,20 @@ export function buildWard(scene) {
   ]) {
     addCyl(cabinetGroup, 0.022, 0.022, 0.04, cabBody, lx * (cw / 2 - 0.04), 0.02, lz * (cd / 2 - 0.04));
   }
-  if (CABINET.glbPath) {
+  const cabCfg = modelConfig('nightstand');
+  if (cabCfg?.path) {
+    // 尺寸以 modelConfig 为准（配置是唯一来源），没有登记才退回玩法层的设计尺寸
+    const cabSize = cabCfg.size ?? [cw, ch, cd];
+    const cabOffset = cabCfg.offset ?? [0, 0, 0];
+    cabinetGroup.position.set(
+      cabinetGroup.position.x + cabOffset[0],
+      cabinetGroup.position.y + cabOffset[1],
+      cabinetGroup.position.z + cabOffset[2]
+    );
     loadFurnitureModel(
-      CABINET.glbPath,
-      { width: cw, height: ch, depth: cd },
-      () => null,
-      { rotYDeg: CABINET.glbRotYDeg, fit: CABINET.glbFit }
+      cabCfg,
+      { width: cabSize[0], height: cabSize[1], depth: cabSize[2] },
+      () => null
     ).then((model) => {
       if (!model) return; // 保持占位体
       cabinetGroup.clear();
@@ -1081,7 +1201,8 @@ export function buildWard(scene) {
   for (const [id, cfg] of Object.entries(PROPS)) {
     const holder = new THREE.Group();
     holder.name = id;
-    holder.userData.pickId = id;
+    // 果盘例外：pickId 只挂在盘沿代理盒上，精模盘体不参与拾取（见下方）
+    if (id !== 'fruit_tray') holder.userData.pickId = id;
     if (cfg.anchor === 'base') {
       holder.position.set(cfg.position[0], cfg.position[1] + cfg.size[1] / 2, cfg.position[2]);
     } else {
@@ -1089,7 +1210,18 @@ export function buildWard(scene) {
     }
     const placeholder = PROP_BUILDERS[id](cfg);
     holder.add(placeholder);
-    if (id !== 'fruit_tray') addPickProxy(holder, cfg.size);
+    if (id === 'fruit_tray') {
+      // 果盘本体只留一圈"盘沿"薄层：整块代理盒会盖住盘上的水果，
+      // 玩家点葡萄 / 芒果会被判成"点了整个果盘"（操作杀）。
+      const trayProxy = addPickProxy(holder, [0.34, 0.03, 0.34]);
+      trayProxy.position.y = -0.04;
+      // 关键：盘子的精模网格不参与拾取（pickId 只挂在下面这层代理盒上）。
+      // 否则射线先撞到盘沿 mesh，父链上的 pickId 会把整块果盘判成"果盘本体"，
+      // 盘上的葡萄 / 芒果就永远点不中。
+      trayProxy.userData.pickId = id;
+    } else {
+      addPickProxy(holder, cfg.size);
+    }
     holder.visible = false;
     pickRoot.add(holder);
     props.set(id, {
@@ -1097,10 +1229,19 @@ export function buildWard(scene) {
       home: { position: holder.position.clone(), rotation: holder.rotation.clone() },
     });
 
-    if (cfg.glbPath) {
-      const fit = cfg.glbFit ?? 'height';
-      const target = cfg.glbFitSize ?? (fit === 'max' ? Math.max(cfg.size[0], cfg.size[2]) : cfg.size[1]);
-      loadFittedModel(cfg.glbPath, target, () => null, { fit, rotYDeg: cfg.glbRotYDeg }).then((model) => {
+    const mcfg = modelConfig(id);
+    if (mcfg?.path) {
+      // 配置里的位置微调生效（默认全 0）
+      const mo = mcfg.offset ?? [0, 0, 0];
+      if (mo[0] || mo[1] || mo[2]) {
+        holder.position.set(
+          holder.position.x + mo[0],
+          holder.position.y + mo[1],
+          holder.position.z + mo[2]
+        );
+        props.get(id).home.position.copy(holder.position);
+      }
+      loadFittedModel(mcfg, () => null).then((model) => {
         if (!model) return; // 保持占位体
         if (id === 'fruit_tray' && swapTrayPlate(placeholder, model, cfg)) return;
         // 玩法层按名字引用的部件（药瓶浮字标签）必须留在 holder 里
@@ -1111,7 +1252,20 @@ export function buildWard(scene) {
         GLB_DECORATORS[id]?.(model, cfg);
         holder.remove(placeholder);
         seatModel(model, -cfg.size[1] / 2); // 模型底面贴齐占位盒底边（base 锚点即道具底面）
+        // 换精模后：子 Mesh 全部写上 pickId，射线一定打得中
+        syncPickId(model, id);
         holder.add(model);
+        // 拾取代理按精模真实尺寸收紧：点击判定贴合实物，比白盒更稳
+        const proxy = holder.children.find((o) => o.isMesh && o.userData.noShadow);
+        if (proxy) {
+          const s = model.userData.modelSize;
+          proxy.geometry = new THREE.BoxGeometry(
+            Math.max(s.x, 0.06) * 1.12,
+            Math.max(s.y, 0.05) * 1.12,
+            Math.max(s.z, 0.06) * 1.12
+          );
+          proxy.position.set(0, s.y / 2, 0);
+        }
       });
     }
   }
@@ -1147,6 +1301,22 @@ export function buildWard(scene) {
     /** 护栏平滑升降：true = 拉起（0.94m），false = 放下（0.42m） */
     setBedrailUp(up) {
       rail.targetY = up ? BEDRAIL.upY : BEDRAIL.downY;
+    },
+    /**
+     * 调参用：实时微调某个道具的世界位置与朝向（不改玩法配置，不写回 storyData）。
+     *   nudgeModel('bear_mug', { offset: [0, 0.01, 0], rotationY: 15 })
+     */
+    nudgeModel(id, { offset, rotationY } = {}) {
+      const p = props.get(id);
+      if (!p) return null;
+      if (offset) p.holder.position.add(new THREE.Vector3(offset[0], offset[1], offset[2]));
+      if (typeof rotationY === 'number') p.holder.rotation.y += THREE.MathUtils.degToRad(rotationY);
+      p.holder.updateMatrixWorld(true);
+      const pos = new THREE.Vector3();
+      p.holder.getWorldPosition(pos);
+      const out = { id, position: pos.toArray().map((v) => +v.toFixed(3)), rotationY: +p.holder.rotation.y.toFixed(3) };
+      console.log('[debugModels] nudge', out);
+      return out;
     },
   };
 }

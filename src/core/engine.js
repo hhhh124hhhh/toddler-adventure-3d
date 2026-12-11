@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { createVFX } from '../world/vfx.js';
 
 /**
@@ -75,6 +76,25 @@ export function createEngine(container, { rigPosition = [0, 1.08, 0.45] } = {}) 
   // ---------- Scene ----------
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0xeaf3f8);
+
+  // ---------- 柔和环境反射（IBL）----------
+  // PBR 材质在没有环境贴图时，镜面反射与间接光全是死黑：
+  // AI 生成的角色 GLB（金属度 = 1、无环境贴图）会被压成“黑脸 / 脏灰”。
+  // 这里用 three 内置的 RoomEnvironment 生成一张柔和的漫反射环境贴图，
+  // 只做“托底”，强度压到 0.55，绝不抢主光。
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const roomEnv = new RoomEnvironment();
+  const envRT = pmrem.fromScene(roomEnv, 0.04);
+  scene.environment = envRT.texture;
+  scene.environmentIntensity = 0.55;
+  roomEnv.traverse((o) => {
+    if (o.isMesh) {
+      o.geometry?.dispose?.();
+      if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose?.());
+      else o.material?.dispose?.();
+    }
+  });
+  pmrem.dispose();
 
   // ---------- Camera + playerRig ----------
   const camera = new THREE.PerspectiveCamera(

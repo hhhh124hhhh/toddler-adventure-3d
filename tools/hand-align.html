@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>hand pick4</title>
+<style>html,body{margin:0;height:100%;background:#f3efe9;overflow:hidden}canvas{display:block}</style></head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+
+const TW=760,TH=570;
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(1); renderer.setSize(TW,TH);
+renderer.outputColorSpace=THREE.SRGBColorSpace; renderer.toneMapping=THREE.ACESFilmicToneMapping;
+renderer.domElement.style.cssText='position:fixed;left:-9999px;top:0';
+document.body.appendChild(renderer.domElement);
+const out=document.createElement('canvas'); out.width=TW*3; out.height=TH;
+out.style.cssText='position:fixed;left:0;top:0';
+document.body.appendChild(out);
+const ctx=out.getContext('2d');
+
+const scene=new THREE.Scene(); scene.background=new THREE.Color(0xf3efe9);
+scene.add(new THREE.HemisphereLight(0xffffff,0xb8a898,2.0));
+const s1=new THREE.DirectionalLight(0xffffff,2.4); s1.position.set(1.2,2.5,2.0); scene.add(s1);
+const s2=new THREE.DirectionalLight(0xffffff,1.1); s2.position.set(-2,0.5,-2); scene.add(s2);
+
+// 候选：直接给欧拉角（度）
+const cands = [
+  {tag:'A 109,22.8,31.2',  e:[109.0, 22.8, 31.2]},
+  {tag:'B -109.2,-22.6,-149.8', e:[-109.2,-22.6,-149.8]},
+  {tag:'C 147.2,10.2,45.8',  e:[147.2, 10.2, 45.8]},
+  {tag:'D -70.7,22.6,30.1', e:[-70.7, 22.6, 30.1]},
+  {tag:'E 70.7,-22.6,-149.8', e:[70.7,-22.6,-149.8]},
+  {tag:'F -109.2,-22.6,67.2', e:[-109.2,-22.6,67.2]},
+];
+const L=new GLTFLoader(); L.setMeshoptDecoder(MeshoptDecoder);
+L.load('/models/toddler_hand_r.glb',(gltf)=>{
+  const root0=gltf.scene; root0.updateMatrixWorld(true);
+  const b0=new THREE.Box3().setFromObject(root0); const c0=b0.getCenter(new THREE.Vector3());
+  root0.position.sub(c0);
+  const groups=cands.map(cand=>{
+    const pivot=new THREE.Group();
+    pivot.rotation.set(...cand.e.map(v=>THREE.MathUtils.degToRad(v)));
+    pivot.add(root0.clone(true));
+    pivot.updateMatrixWorld(true);
+    const b=new THREE.Box3().setFromObject(pivot); const s=b.getSize(new THREE.Vector3());
+    // 以模型自身最长边归一：整条小臂+手 = 0.30m（3 岁幼儿前臂+手约 30cm）
+    const sc=new THREE.Group(); sc.scale.setScalar(0.30/Math.max(s.x,s.y,s.z)); sc.add(pivot);
+    sc.updateMatrixWorld(true);
+    const b2=new THREE.Box3().setFromObject(sc); const c2=b2.getCenter(new THREE.Vector3());
+    sc.position.sub(c2);
+    const grp=new THREE.Group(); grp.add(sc);
+    grp.position.set(0.16,-0.16,-0.42);
+    grp.rotation.set(-0.32,0.26,-0.12);
+    scene.add(grp); return grp;
+  });
+  const cam=new THREE.PerspectiveCamera(55,TW/TH,0.05,60);
+  cam.position.set(0,0,0); cam.lookAt(0,-0.05,-1);
+  groups.forEach((grp,i)=>{
+    groups.forEach(g=>g.visible=false); grp.visible=true;
+    renderer.render(scene,cam);
+    ctx.drawImage(renderer.domElement, (i%3)*TW, Math.floor(i/3)*TH);
+    const d=document.createElement('div');
+    d.textContent=cands[i].tag;
+    d.style.cssText='position:absolute;left:'+((i%3)*TW+8)+'px;top:'+(Math.floor(i/3)*TH+8)+'px;font:bold 16px monospace;color:#111;background:rgba(255,255,255,0.92);padding:3px 8px;border-radius:4px';
+    document.body.appendChild(d);
+  });
+  window.__ready=true;
+},undefined,(err)=>{window.__ready='error';window.__err=String(err);});
+</script></body></html>

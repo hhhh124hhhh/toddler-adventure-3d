@@ -33,6 +33,21 @@ function dampVec3(vec, target, lambda, dt) {
   vec.z = damp(vec.z, target.z, lambda, dt);
 }
 
+/**
+ * 破晓（06:00）第三人称机位：斜后侧拉远并抬高，
+ * 让妈妈、萌萌与杯底刻字同框，三者互不遮挡。
+ * 只改 playerRig（位移 + FOV），绝不碰 camera.position。
+ */
+const DAWN_CAM = {
+  // 机位放在床的右侧、齐床头高度：不会被床头板挡住，萌萌站在床边地面
+  // （0.95m 的孩子若站在 0.83m 床垫上，头顶会高过妈妈，读感就错了）
+  rig: new THREE.Vector3(1.85, 2.2, 1.15),
+  push: new THREE.Vector3(1.05, 0.95, -0.45), // 结尾最后一推：镜头推向窗前的杯底
+  fov: 58,
+  girl: new THREE.Vector3(0.78, 0, 0.62), // 萌萌：站在床尾开阔地（床体会挡住靠床一侧的人）
+  girlHead: new THREE.Vector3(0.78, 0.95, 0.62), // 萌萌头顶（构图瞄点用）
+};
+
 const LABELS = {
   ...Object.fromEntries(Object.entries(PROPS).map(([id, p]) => [id, p.label])),
   ...Object.fromEntries(Object.entries(FRUIT_ITEMS).map(([id, p]) => [id, p.label])),
@@ -98,6 +113,7 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
     fovTarget: BASE_FOV,
     aimPoint: null,
     aimBias: 0,
+    debugFreeze: false, // 调参用：冻结玩法时间轴，便于稳定截取某一帧
   };
 
   // ------------------------------------------------------------ 濒死微光引导（运行时，不改场景结构）
@@ -179,6 +195,8 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
       const proxy = item?.children.find((o) => o.isMesh && o.userData.noShadow);
       const geo = proxy?.geometry?.parameters;
       if (!geo) continue;
+      // 精模水果的代理盒已在 roomBuilder 里按真实尺寸收紧，这里不再二次缩放
+      if (item.children.some((o) => o.userData?.modelSize)) continue;
       const [w, h, d] = cfg.size;
       const bw = w * 1.2;
       const bh = h * 1.3;
@@ -348,11 +366,16 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
     // 角色演出层：按时段摆位。08:00 独处没有妈妈，强化孤立感
     if (chars) {
       chars.reset();
+      // 第一人称双手：危机三时段常驻；萌萌只在 06:00 破晓出场，其余时段严格隐藏
+      chars.setHandsVisible(true);
+      if (phase !== '06:00') chars.setGirlVisible(false);
       if (phase === '08:00') {
         chars.setMomVisible(false);
       } else {
         chars.setMomVisible(true);
-        chars.mom.moveTo(0.92, -0.48);
+        // 17:00 妈妈往后站半步：她离镜头太近会挡住飞出去的小熊水杯（杯子比她更远才画得出来）
+        const momSpot = phase === '17:00' ? [1.12, -0.58] : [0.92, -0.48];
+        chars.mom.moveTo(momSpot[0], momSpot[1]);
         chars.mom.faceFront();
         // 10:00 递果盘 / 17:00 举着药勺：妈妈都在往前伸手
         chars.mom.setAction('lean_feed');
@@ -651,6 +674,7 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
     mugPos.y += 0.06;
     chars?.hands.smashMug(mugPos);
     state.flight = { t: 0, dur: 0.42, from: mug.position.clone(), to: shardPos.clone() };
+    state.fovTarget = 46; // 砸杯瞬间推近：让飞出去的小熊水杯成为画面主角
   }
 
   function landMug() {
@@ -660,6 +684,9 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
     chars?.mom.setAction('panic_hug');
     world.setPropVisible('bear_mug', false);
     world.setPropVisible('mug_shards', true);
+    state.aimPoint = null; // 杯子落地：镜头交还给玩家
+    state.aimBias = 0;
+    state.fovTarget = BASE_FOV; // 推近结束，视野复原
     vfx.spawnCeramicBurst(shardPos); // 瓷片飞溅 + 白雾 + 闪光
     audio.playCeramicShatter(shardPos); // 3D 定位在地板瓷片落点
     state.cupBroken = true;
@@ -674,65 +701,74 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
   function startDawn() {
     state.sub = 'ending';
     audio.playDawnChord();
+
+    // 破晓切第三人称治愈机位：斜后侧拉远并抬高（只动 playerRig，绝不碰 camera.position）
+    state.rigTarget = DAWN_CAM.rig.clone();
+    state.fovTarget = DAWN_CAM.fov;
+    chars?.setHandsVisible(false); // 第三人称不再挂第一人称双手
+
+    // 信物（刻字载体）：砸碎过水杯 → 地板上朝上的杯底残片；未砸碎 → 被举起来翻转的小熊水杯
+    let keepsake;
     if (state.cupBroken) {
-      // 信物闭环：砸碎过水杯 → 被妈妈抱到床沿，视线聚焦地板上朝上的杯底残片
       world.setPropVisible('bear_mug', false);
       world.setPropVisible('mug_shards', true);
       world.setBedrailUp(false);
-      state.rigTarget = new THREE.Vector3(0.42, 1.28, -0.14);
-      state.aimPoint = shardPos;
-      state.fovTarget = 30;
+      keepsake = shardPos.clone();
       ui.setSubtitle(ENDING.cupBrokenIntro);
     } else {
-      // 信物闭环：未砸碎 → 小熊水杯被举到面前翻转，杯底刻字正对玩家
       world.setPropVisible('bear_mug', true);
       world.setPropVisible('mug_shards', false);
-      state.rigTarget = new THREE.Vector3(home.x, home.y + 0.06, home.z);
       const present = mugHome.clone().add(new THREE.Vector3(-0.2, 0.17, 0.1));
       state.mugPresent = present;
-      // 杯底略微朝下偏一点，让杯身也露出来，读得出“这是一只杯子”
+      // 杯底正对镜头，让那四个字读得出来
       state.mugQuat = presentQuaternion(
         present,
-        state.rigTarget.clone().add(new THREE.Vector3(0, -0.2, 0))
+        state.rigTarget.clone().add(new THREE.Vector3(0, -0.15, 0))
       );
       state.mugFlipTarget = 1;
-      state.aimPoint = present;
-      state.fovTarget = 30;
+      keepsake = present;
       ui.setSubtitle(ENDING.cupIntactIntro);
     }
 
-    // 破晓：妈妈立在床侧近处陪伴；若站位会挡住“杯底刻字”的视线就挪到床的另一侧
+    // 视线落在“萌萌头顶 ↔ 信物”之间：两样都在画面里，刻字也看得见
+    const aim = DAWN_CAM.girlHead.clone().lerp(keepsake, 0.5);
+    state.aimPoint = aim;
+
+    // 破晓：妈妈站位按构图摆好；万一她还挡住刻字视线，就换到备用位
     if (chars) {
-      const keep = state.cupBroken
-        ? shardPos
-        : mugHome.clone().add(new THREE.Vector3(-0.2, 0.17, 0.1));
       const eye = state.rigTarget ?? home;
-      const dir = keep.clone().sub(eye);
+      const dir = keepsake.clone().sub(eye);
       const len = dir.length() || 1;
       dir.normalize();
-      const spot = new THREE.Vector3(0.76, 0, -0.18);
-      const toMom = spot.clone().sub(eye);
+      // 妈妈站在床头柜外侧的开阔地（镜头一侧）：不会挡在镜头与杯底残片之间，
+      // 也能把萌萌整个人放进画面（靠床一侧会被床体挡住下半身）
+      const primary = new THREE.Vector3(1.35, 0, 0.15);
+      const backup = new THREE.Vector3(1.55, 0, 0.68);
+      const toMom = primary.clone().sub(eye);
       const along = toMom.dot(dir);
       const perp = toMom.clone().addScaledVector(dir, -along).length();
-      const safe = along > 0 && along < len && perp < 0.42 ? new THREE.Vector3(-0.72, 0, -0.16) : spot;
+      const safe = along > 0 && along < len && perp < 0.25 ? backup : primary;
       chars.setMomVisible(true);
       chars.mom.moveTo(safe.x, safe.z);
-      chars.mom.faceFront();
+      chars.mom.setFacingTarget(new THREE.Vector3(DAWN_CAM.girl.x, 1.0, DAWN_CAM.girl.z));
       chars.mom.setAction('panic_hug');
+
+      // 萌萌：站在病床靠枕处，转身面向妈妈
+      chars.setGirlVisible(true);
+      chars.girl.moveTo(DAWN_CAM.girl.x, DAWN_CAM.girl.y, DAWN_CAM.girl.z);
+      chars.girl.faceTo(new THREE.Vector3(safe.x, 1.0, safe.z));
     }
 
     // 破晓信物聚光：暖金聚光牢牢锁住那四个字
-    vfx.focusDawnKeepsake(
-      state.cupBroken ? shardPos : mugHome.clone().add(new THREE.Vector3(-0.2, 0.17, 0.1))
-    );
+    vfx.focusDawnKeepsake(keepsake);
 
     // 留白呼吸式逐句淡入：先让晨光照亮杯底刻字，再一句一句浮出来（每句间隔 1.5s 以上）
     const beats = ENDING.beats;
     const lit = beats.settle; // 运镜落定、刻字亮起的时刻
     after(lit + beats.line1, () => {
       ui.setSubtitle(null);
-      state.aimBias = -0.09; // 视线略微下压，让刻字落在结语上方
-      if (state.fovTarget === 30) state.fovTarget = 32;
+      state.aimBias = -0.05; // 视线略微下压，让刻字落在结语上方
+      if (state.fovTarget === DAWN_CAM.fov) state.fovTarget = DAWN_CAM.fov + 2;
       ui.showEndingLine(1, ENDING.lines.first);
     });
     after(lit + beats.line2, () => {
@@ -742,6 +778,12 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
       );
     });
     after(lit + beats.line3, () => ui.showEndingLine(3, ENDING.lines.gold));
+    // 最后一推：第一句结语之后，镜头缓缓推向窗前的杯底，那四个字要能一眼读出来
+    after(lit + beats.line1, () => {
+      state.rigTarget = DAWN_CAM.push.clone();
+      state.aimPoint = keepsake.clone();
+      state.fovTarget = 46;
+    });
     after(lit + beats.footer, () => {
       ui.showEndingFooter({
         badges: crisisBadges(),
@@ -815,6 +857,7 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
   // ------------------------------------------------------------ 每帧
   function update(rawDt) {
     const dt = Math.min(rawDt, 0.05);
+    if (state.debugFreeze) return; // 调参用：冻结时间轴（镜头仍会跟随视线）
     state.time += dt;
     runTimers(dt);
     vfx.update(dt); // 特效层统一步进（内部已 Math.min(dt, 0.05)）
@@ -853,9 +896,13 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
     if (state.flight) {
       const flight = state.flight;
       flight.t += dt;
+      // 镜头跟着杯子飞：这一拍是全场的动作高点，必须让杯子稳稳在画面里
+      const flying = new THREE.Vector3();
+      mug.getWorldPosition(flying);
+      state.aimPoint = flying;
       const k = Math.min(1, flight.t / flight.dur);
       mug.position.lerpVectors(flight.from, flight.to, k);
-      mug.position.y += Math.sin(Math.PI * k) * 0.22;
+      mug.position.y += Math.sin(Math.PI * k) * 0.62;
       mug.rotation.z += dt * 9;
       if (k >= 1) {
         state.flight = null;
@@ -978,5 +1025,35 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
     onStart: startFromIntro,
   });
 
-  return { state, update, onHover, onTrigger, restart };
+  return {
+    state,
+    update,
+    onHover,
+    onTrigger,
+    restart,
+    /** 调参用：直接跳时段 / 重演破晓结局 / 单独触发关键交互 */
+    debug: {
+      enterPhase,
+      transitionTo,
+      startDawn,
+      smash: () => smashMug(),
+      poison: () => startPoison(),
+      choke: (fruit) => eatFruit(fruit ?? 'fruit_grape'),
+      pushTray: () => pushTrayAway(),
+      verifyMed: () => verifyMed(),
+      freeze: (v) => {
+        state.debugFreeze = !!v;
+      },
+      /** 当前画面里所有关键模型的世界坐标与尺寸 */
+      snapshot: () => {
+        const out = {};
+        for (const [id, prop] of world.props) {
+          const p = new THREE.Vector3();
+          prop.holder.getWorldPosition(p);
+          out[id] = { pos: p.toArray().map((v) => +v.toFixed(3)), visible: prop.holder.visible };
+        }
+        return out;
+      },
+    },
+  };
 }

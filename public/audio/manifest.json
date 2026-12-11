@@ -1,4 +1,8 @@
 {
-  "updatedAt": "2026-12-11T03:11:02.949Z",
-  "entries": {}
+  "updatedAt": "2026-12-11T08:41:51.960Z",
+  "entries": {
+    "bgm_day_soft": "bgm_day_soft.mp3",
+    "bgm_dusk": "bgm_dusk.mp3",
+    "bgm_dawn": "bgm_dawn.mp3"
+  }
 }

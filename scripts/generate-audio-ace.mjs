@@ -28,7 +28,7 @@ const API_URL = (process.env.ACESTEP_API_URL || 'http://127.0.0.1:8001').replace
 const API_KEY = process.env.ACESTEP_API_KEY || '';
 const MODEL = process.env.ACESTEP_MODEL || '';
 const POLL_INTERVAL_MS = 2000;
-const POLL_TIMEOUT_MS = 180000;
+const POLL_TIMEOUT_MS = 900000;
 
 /** 内置曲目清单：精准贴合《24小时自救》三幕情绪 */
 const TRACKS = [
@@ -148,7 +148,11 @@ function pickAudioPath(payload) {
   const candidates = [];
   const collect = (obj) => {
     if (!obj || typeof obj !== 'object') return;
-    for (const key of ['audio_path', 'audioPath', 'path', 'url', 'audio_url', 'audio']) {
+    if (Array.isArray(obj)) {
+      obj.forEach(collect);
+      return;
+    }
+    for (const key of ['audio_path', 'audioPath', 'file', 'path', 'url', 'audio_url', 'audio']) {
       if (typeof obj[key] === 'string' && obj[key]) candidates.push(obj[key]);
     }
     for (const key of ['data', 'result', 'output', 'audios', 'files']) {
@@ -192,12 +196,26 @@ async function submitTask(track) {
 async function pollTask(taskId) {
   const deadline = Date.now() + POLL_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    const res = await apiFetch('/query_result', { body: { task_id: taskId } });
+    const res = await apiFetch('/query_result', { body: { task_id_list: [taskId] } });
     const payload = res.json ?? {};
-    const status = payload.status ?? payload.state ?? payload.data?.status;
-    if (status === 1 || status === '1') return payload;
-    if (status === 2 || status === '2') {
-      throw new Error('ACE-Step 任务失败：' + (payload.message || payload.error || '未知错误'));
+    const items = Array.isArray(payload.data) ? payload.data : payload.data ? [payload.data] : [];
+    for (const item of items) {
+      const st = item?.status;
+      if (st === 1 || st === '1') {
+        // 成功：item.result 通常是 JSON 字符串，内含 file/url
+        let inner = item.result;
+        if (typeof inner === 'string') {
+          try {
+            inner = JSON.parse(inner);
+          } catch {
+            /* 保持原样 */
+          }
+        }
+        return { ...item, result: inner, inner };
+      }
+      if (st === 2 || st === '2') {
+        throw new Error('ACE-Step 任务失败：' + (item.message || item.error || '未知错误'));
+      }
     }
     await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
   }
@@ -205,7 +223,10 @@ async function pollTask(taskId) {
 }
 
 async function downloadAudio(audioPath) {
-  const url = /^https?:\/\//i.test(audioPath) ? audioPath : API_URL + '/v1/audio?path=' + encodeURIComponent(audioPath);
+  let url;
+  if (/^https?:\/\//i.test(audioPath)) url = audioPath;
+  else if (audioPath.startsWith('/v1/audio')) url = API_URL + audioPath;
+  else url = API_URL + '/v1/audio?path=' + encodeURIComponent(audioPath);
   const headers = {};
   if (API_KEY) headers.Authorization = 'Bearer ' + API_KEY;
   const res = await fetch(url, { headers });
@@ -274,7 +295,7 @@ async function main() {
       const taskId = await submitTask(track);
       log('[ace]   task_id = ' + taskId + '，轮询生成结果…');
       const payload = await pollTask(taskId);
-      const audioPath = pickAudioPath(payload);
+      const audioPath = pickAudioPath(payload) || pickAudioPath(payload.inner);
       if (!audioPath) throw new Error('未能从返回结果解析出音频路径');
       log('[ace]   音频路径：' + audioPath);
       const raw = await downloadAudio(audioPath);

@@ -1,26 +1,22 @@
 /**
- * 3D 模型来源解析。
+ * 3D 模型来源解析 —— 纯本地加载。
  *
- * 仓库里不再保存 .glb 大文件（体积 300MB+），模型通过三条通道分发：
- *   1. 本地 public/models/<name>.glb        —— 本地开发 / 离线可用
- *   2. jsDelivr CDN（models-assets 分支）   —— 带 CORS，浏览器可直接跨域加载
- *   3. GitHub Release 附件 models-v1          —— 人工下载的最终来源
- *
- * 加载策略：按顺序逐个尝试，全部失败才回退占位体。全程不抛错、不阻塞场景。
+ * 铁律（明天现场演示）：
+ *   - 只从 public/models/ 本地取模型，绝不依赖任何外网 CDN / GitHub Release；
+ *     断网时不会卡在超时上，失败立刻回退程序化占位体。
+ *   - 加载失败只打印单行 warn，不抛未捕获异常，不阻塞场景。
  */
 
-export const CDN_BASE =
-  'https://cdn.jsdelivr.net/gh/hhhh124hhhh/toddler-adventure-3d@models-assets/public/models';
+export const LOCAL_BASE = '/models';
 
-export const RELEASE_BASE =
-  'https://github.com/hhhh124hhhh/toddler-adventure-3d/releases/download/models-v1';
-
-/** 把 '/models/xxx.glb' 展开成候选地址列表：本地优先，CDN 次之，Release 兜底 */
+/**
+ * 把 '/models/xxx.glb' 展开成候选地址列表。
+ * 本地优先且唯一：同名文件不存在时立即失败，不再尝试外网。
+ */
 export function modelCandidates(path) {
   if (!path) return [];
-  if (!path.startsWith('/models/')) return [path];
-  const file = path.slice('/models/'.length);
-  return [path, CDN_BASE + '/' + file, RELEASE_BASE + '/' + file];
+  if (!path.startsWith('/')) return [path];
+  return [path];
 }
 
 /**
@@ -39,21 +35,22 @@ export function loadGlb(loader, path, onLoad, onError) {
   let i = 0;
   const tryNext = () => {
     if (i >= candidates.length) {
-      onError?.(new Error('model load failed: ' + path));
+      onError?.(new Error('model not found locally: ' + path));
       return;
     }
-    const url = candidates[i++];
+    const url = candidates[i];
+    i += 1;
     loader.load(
       url,
-      (gltf) => onLoad(gltf, url),
+      (gltf) => onLoad?.(gltf, url),
       undefined,
-      () => {
-        if (i < candidates.length) {
-          console.warn('[modelSource] 模型加载失败，尝试下一个来源：' + url);
-          tryNext();
-        } else {
-          onError?.(new Error('model load failed: ' + path));
+      (err) => {
+        // 本地只有一条通道：失败即结束，绝不回落外网
+        if (i >= candidates.length) {
+          onError?.(err);
+          return;
         }
+        tryNext();
       }
     );
   };

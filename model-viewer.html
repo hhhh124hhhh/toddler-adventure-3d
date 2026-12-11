@@ -17,6 +17,7 @@
     <script type="module">
       import * as THREE from 'three';
       import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+      import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 
       const q = new URLSearchParams(location.search);
       const model = q.get('model') || '/models/hospital_bed.glb';
@@ -44,7 +45,9 @@
       const grid = new THREE.GridHelper(4, 16, 0x999999, 0xcccccc);
       scene.add(grid);
 
-      new GLTFLoader().load(
+      const gltfLoader = new GLTFLoader();
+      gltfLoader.setMeshoptDecoder(MeshoptDecoder);
+      gltfLoader.load(
         model,
         (gltf) => {
           const root = gltf.scene;
