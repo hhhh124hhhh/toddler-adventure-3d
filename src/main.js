@@ -8,6 +8,7 @@ import { PLAYER } from './game/storyData.js';
 import { createGameLoop } from './game/loop.js';
 import { createUI } from './ui/uiAdapter.js';
 import * as audio from './core/audio.js';
+import { createXRRuntime } from './xr/runtime.js';
 
 // ---------- 组装 ----------
 const appEl = document.getElementById('app');
@@ -30,7 +31,7 @@ audio.setup({ getListener: () => engine.getAudioListener() });
 
 const ui = createUI(document.getElementById('hud'), {
   canvasRoot: appEl,
-  onEnterVR: () => engine.enterVR(),
+  onEnterVR: () => xr.enter(),
   onToggleMute: () => {
     const muted = audio.toggleMuted();
     ui.setMuted(muted);
@@ -51,8 +52,7 @@ const input = createInput({
 game = createGameLoop({ engine, world, ui, input, vfx: engine.vfx, characters });
 
 // ---------- WebXR 可选接入（不支持就静默不显示） ----------
-engine.onSessionStart(() => engine.attachControllers(input));
-engine.xrSupported().then((ok) => ui.setVRAvailable(ok));
+const xr = createXRRuntime({ engine, world, game, input, ui, characters });
 
 // 仅开发模式：暴露调试句柄，方便在控制台定位道具 / 校验机位（生产构建会被剔除）
 if (import.meta.env.DEV) {
@@ -101,10 +101,13 @@ if (import.meta.env.DEV) {
 // ---------- 主循环：统一 setAnimationLoop，兼容 WebXR ----------
 // dt 直接取自循环回调的时间戳（XR 下同样有效），不依赖 requestAnimationFrame
 let lastTime = null;
-engine.renderer.setAnimationLoop((time) => {
+engine.renderer.setAnimationLoop((time, frame) => {
   const dt = lastTime === null ? 0 : (time - lastTime) / 1000;
   lastTime = time;
   input.update(dt);
   game.update(dt);
+  xr.update(dt, frame, time);
+  const renderStart = performance.now();
   engine.renderer.render(engine.scene, engine.camera);
+  xr.afterRender(performance.now() - renderStart);
 });

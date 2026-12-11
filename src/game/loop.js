@@ -1031,6 +1031,15 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
     onHover,
     onTrigger,
     restart,
+    /** XR reuses only the two 08:00 actions, guarded by the original state machine. */
+    xr: {
+      startFall() {
+        if (state.phase === '08:00' && state.sub === 'idle') startFall();
+      },
+      pressBell() {
+        if (state.phase === '08:00' && state.sub === 'idle') pressBell();
+      },
+    },
     /** 调参用：直接跳时段 / 重演破晓结局 / 单独触发关键交互 */
     debug: {
       enterPhase,

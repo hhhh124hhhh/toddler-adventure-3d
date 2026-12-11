@@ -4,8 +4,8 @@ import { createVFX } from '../world/vfx.js';
 
 /**
  * 引擎底座：Renderer / Scene / Camera / playerRig / 时段灯光 / WebXR 预埋。
- * 铁律：camera 永远是 playerRig 的子节点，局部坐标保持 (0,0,0)；
- *       任何位移、倾斜、抬升都只改 playerRig，绝不直接改写 camera.position。
+ * 桌面约定：camera 是 playerRig 的子节点，局部坐标保持 (0,0,0)；
+ * XR 会话中 camera 的局部 pose 由 Three.js 写入，坐姿校准由 src/xr/ 管理。
  */
 
 /** 四个时段的灯光预设（toneMappingExposure 恒为 1.0） */
@@ -180,49 +180,6 @@ export function createEngine(container, { rigPosition = [0, 1.08, 0.45] } = {}) 
   }
   window.addEventListener('resize', resize);
 
-  // ---------- WebXR 可选接入（桌面端静默降级） ----------
-  const sessionStartHandlers = [];
-  renderer.xr.addEventListener('sessionstart', () => {
-    sessionStartHandlers.forEach((fn) => fn());
-  });
-
-  async function xrSupported() {
-    try {
-      return !!(navigator.xr && (await navigator.xr.isSessionSupported('immersive-vr')));
-    } catch {
-      return false;
-    }
-  }
-
-  /** 预留：进入 VR 会话。失败只返回 false，不抛错、不阻塞桌面端。 */
-  async function enterVR() {
-    try {
-      if (!navigator.xr) return false;
-      renderer.xr.setReferenceSpaceType('local-floor');
-      const session = await navigator.xr.requestSession('immersive-vr', {
-        optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking'],
-      });
-      await renderer.xr.setSession(session);
-      return true;
-    } catch (err) {
-      console.warn('[engine] WebXR 会话未启动：', err?.message ?? err);
-      return false;
-    }
-  }
-
-  function onSessionStart(fn) {
-    sessionStartHandlers.push(fn);
-  }
-
-  /** 预留：把手柄射线交给 input 层（玩法层零改动）。 */
-  function attachControllers(input) {
-    for (let i = 0; i < 2; i += 1) {
-      const controller = renderer.xr.getController(i);
-      playerRig.add(controller); // 跟随玩家整体
-      input.attachXRController(controller);
-    }
-  }
-
   return {
     renderer,
     scene,
@@ -234,10 +191,6 @@ export function createEngine(container, { rigPosition = [0, 1.08, 0.45] } = {}) 
     resize,
     setTimeLighting,
     registerSkyMaterial,
-    xrSupported,
-    enterVR,
-    onSessionStart,
-    attachControllers,
     getAudioListener,
   };
 }
