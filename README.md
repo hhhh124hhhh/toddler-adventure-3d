@@ -50,5 +50,10 @@ tools/         模型生成与检查工具
 
 ## 说明
 
-- `.env` 含第三方 API Key，不入库；复制为 `.env.local` 并本地填写。
+- `.env` 含第三方 API Key，不入库；复制 `.env.example` 为 `.env` 并在本地填写。
+  ```bash
+  cp .env.example .env   # Windows PowerShell: Copy-Item .env.example .env
+  ```
+  用到的变量：`V2FUN_API_KEY`（必填，v2fun.art 图生 3D）、`V2FUN_API_BASE`、
+  `ACESTEP_API_URL` / `ACESTEP_API_KEY` / `ACESTEP_MODEL`（语音生成）、`FFMPEG_PATH`。
 - `assets_src/character_refs/` 是角色参考图，随仓库保留。
