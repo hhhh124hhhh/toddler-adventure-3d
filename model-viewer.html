@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>GLB 查看器</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #f3efe9; overflow: hidden; }
+      canvas { display: block; }
+      #info {
+        position: fixed; left: 8px; top: 8px; padding: 4px 8px; border-radius: 4px;
+        font: 12px/1.4 monospace; color: #444; background: rgba(255, 255, 255, 0.8);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="info">loading…</div>
+    <script type="module">
+      import * as THREE from 'three';
+      import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+      const q = new URLSearchParams(location.search);
+      const model = q.get('model') || '/models/hospital_bed.glb';
+      const az = THREE.MathUtils.degToRad(parseFloat(q.get('az') ?? '35'));
+      const el = THREE.MathUtils.degToRad(parseFloat(q.get('el') ?? '20'));
+      const bg = q.get('bg') || '#f3efe9';
+      const fov = parseFloat(q.get('fov') ?? '35');
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+      renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+      renderer.setSize(innerWidth, innerHeight);
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      document.body.appendChild(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(bg);
+      const camera = new THREE.PerspectiveCamera(fov, innerWidth / innerHeight, 0.01, 200);
+
+      scene.add(new THREE.HemisphereLight(0xffffff, 0xb8a898, 1.6));
+      const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+      sun.position.set(2, 4, 3);
+      scene.add(sun);
+
+      const grid = new THREE.GridHelper(4, 16, 0x999999, 0xcccccc);
+      scene.add(grid);
+
+      new GLTFLoader().load(
+        model,
+        (gltf) => {
+          const root = gltf.scene;
+          scene.add(root);
+          const box = new THREE.Box3().setFromObject(root);
+          const size = box.getSize(new THREE.Vector3());
+          root.scale.setScalar(1.6 / Math.max(size.x, size.y, size.z));
+          root.updateMatrixWorld(true);
+          const c2 = new THREE.Box3().setFromObject(root).getCenter(new THREE.Vector3());
+          root.position.sub(c2);
+          root.updateMatrixWorld(true);
+          const b3 = new THREE.Box3().setFromObject(root);
+          const s3 = b3.getSize(new THREE.Vector3());
+
+          const radius = s3.length() / 2;
+          const dist = (radius / Math.sin(THREE.MathUtils.degToRad(fov / 2))) * 1.15;
+          camera.position.set(
+            Math.sin(az) * Math.cos(el) * dist,
+            Math.sin(el) * dist,
+            Math.cos(az) * Math.cos(el) * dist,
+          );
+          camera.lookAt(0, 0, 0);
+          grid.position.y = b3.min.y;
+          renderer.render(scene, camera);
+
+          document.getElementById('info').textContent =
+            `${model} | 原始 x=${size.x.toFixed(3)} y=${size.y.toFixed(3)} z=${size.z.toFixed(3)}` +
+            ` | 归一化 x=${s3.x.toFixed(3)} y=${s3.y.toFixed(3)} z=${s3.z.toFixed(3)}`;
+          window.__info = { raw: [size.x, size.y, size.z], norm: [s3.x, s3.y, s3.z] };
+          window.__ready = true;
+        },
+        undefined,
+        (err) => {
+          document.getElementById('info').textContent = '加载失败: ' + err;
+          window.__ready = 'error';
+        },
+      );
+    </script>
+  </body>
+</html>

@@ -1,0 +1,12 @@
+node_modules/
+.env
+.env.local
+.DS_Store
+*.log
+
+# 3D 模型不进 git 仓库（体积 300MB+），改由 Release 附件分发：
+# https://github.com/hhhh124hhhh/toddler-adventure-3d/releases/tag/models-v1
+*.glb
+public/models/*.glb
+models_opt/
+assets_src/models/
