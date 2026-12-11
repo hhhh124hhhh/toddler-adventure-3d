@@ -24,7 +24,12 @@ export function createXRRuntime({ engine, world, game, input, ui, characters }) 
   let previousTime = null;
   let sources = [];
   let lastViewerPose = null;
-  renderer.xr.addEventListener('sessionend', () => engine.resize());
+  let desktopPixelRatio = renderer.getPixelRatio();
+  function restoreViewport() {
+    renderer.setPixelRatio(desktopPixelRatio);
+    engine.resize();
+  }
+  renderer.xr.addEventListener('sessionend', restoreViewport);
 
   async function checkSupport() {
     try {
@@ -57,7 +62,7 @@ export function createXRRuntime({ engine, world, game, input, ui, characters }) 
       characters.hands.right.visible = savedHands.right;
       savedHands = null;
     }
-    engine.resize();
+    if (!renderer.xr.isPresenting) restoreViewport();
   }
 
   async function enter() {
@@ -69,6 +74,7 @@ export function createXRRuntime({ engine, world, game, input, ui, characters }) 
     }
     state.session = 'requesting';
     state.error = '';
+    desktopPixelRatio = renderer.getPixelRatio();
     diagnostics.showNotice('');
     try {
       // Keep this request directly inside the user gesture, before other awaits.
