@@ -1,7 +1,8 @@
 import {
   CapsuleGeometry, Group, InstancedMesh, MeshBasicMaterial, Object3D,
-  SphereGeometry, Vector3,
+  SphereGeometry, Vector3, Quaternion,
 } from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { PLAYER } from '../game/storyData.js';
 
 // Seated reach assistance. Translate each whole hand to preserve pinch distances.
@@ -25,6 +26,30 @@ export function createTrackedHands(scene) {
   const reachOffset = new Vector3();
   const home = new Vector3(...PLAYER.position);
   const up = new Vector3(0, 1, 0);
+  const worldRotation = new Quaternion();
+  const localPosition = new Vector3();
+  const parentRotation = new Quaternion();
+  const jointRotation = new Quaternion();
+  const modelCorrection = new Quaternion().setFromAxisAngle(up, Math.PI);
+  const loader = new GLTFLoader();
+
+  const boneNames = (side) => {
+    const prefix = `${side}_`;
+    const names = new Map([
+      ['wrist', 'wrist'], ['palm', 'palm'],
+      ['thumb-metacarpal', 'thumb_metacarpal'], ['thumb-phalanx-proximal', 'thumb_proximal'],
+      ['thumb-phalanx-distal', 'thumb_distal'], ['thumb-tip', 'thumb_tip'],
+    ]);
+    for (const finger of ['index', 'middle', 'ring', 'pinky']) {
+      const source = finger === 'pinky' ? 'little' : finger;
+      names.set(`${finger}-finger-metacarpal`, `${source}_metacarpal`);
+      names.set(`${finger}-finger-phalanx-proximal`, `${source}_proximal`);
+      names.set(`${finger}-finger-phalanx-intermediate`, `${source}_intermediate`);
+      names.set(`${finger}-finger-phalanx-distal`, `${source}_distal`);
+      names.set(`${finger}-finger-tip`, `${source}_tip`);
+    }
+    return new Map([...names].map(([joint, bone]) => [joint, prefix + bone]));
+  };
 
   function makeHand(side, color) {
     const group = new Group();
@@ -38,11 +63,34 @@ export function createTrackedHands(scene) {
     scene.add(group);
     return {
       side, source: null, group, material, balls, bones, opacity: 0, validCount: 0,
-      joints: new Map(NAMES.map((name) => [name, { position: new Vector3(), radius: 0.007, valid: false }])),
+      model: null, modelMaterial: null, modelBones: new Map(), boneMapping: boneNames(side),
+      joints: new Map(NAMES.map((name) => [name, { position: new Vector3(), quaternion: new Quaternion(), radius: 0.007, valid: false }])),
     };
   }
 
   const hands = [makeHand('left', 0x8fd5ff), makeHand('right', 0xffcca0)];
+
+  for (const hand of hands) {
+    loader.load(`/models/xr_hand_${hand.side}.glb`, (gltf) => {
+      hand.model = gltf.scene;
+      hand.model.visible = false;
+      hand.model.traverse((object) => {
+        if (object.isMesh) {
+          object.frustumCulled = false;
+          object.material = new MeshBasicMaterial({
+            color: 0x65cdbb, transparent: true, opacity: 0.58,
+            depthWrite: false, depthTest: true, toneMapped: false,
+          });
+          hand.modelMaterial = object.material;
+        }
+        if (object.isBone) hand.modelBones.set(object.name, object);
+      });
+      hand.group.add(hand.model);
+      hand.balls.visible = hand.bones.visible = false;
+    }, undefined, () => {
+      // The procedural joint display remains active when the optional local hand mesh is absent.
+    });
+  }
 
   function updateInstances(hand) {
     NAMES.forEach((name, i) => {
@@ -69,7 +117,29 @@ export function createTrackedHands(scene) {
     hand.bones.instanceMatrix.needsUpdate = true;
   }
 
+  function updateModel(hand) {
+    if (!hand.model) return;
+    for (const [jointName, sourceName] of hand.boneMapping) {
+      const bone = hand.modelBones.get(sourceName);
+      // WebXR omits the palm joint. Derive its centre from wrist and middle knuckle.
+      const joint = hand.joints.get(jointName === 'palm' ? 'wrist' : jointName);
+      if (!bone || !joint?.valid) continue;
+      bone.parent.updateWorldMatrix(true, false);
+      localPosition.copy(joint.position);
+      if (jointName === 'palm') {
+        const knuckle = hand.joints.get('middle-finger-phalanx-proximal');
+        if (knuckle.valid) localPosition.lerp(knuckle.position, 0.5);
+      }
+      bone.parent.worldToLocal(localPosition);
+      bone.position.copy(localPosition);
+      bone.parent.getWorldQuaternion(parentRotation).invert();
+      jointRotation.copy(joint.quaternion).multiply(modelCorrection);
+      bone.quaternion.copy(parentRotation).multiply(jointRotation);
+    }
+  }
+
   function update(frame, referenceSpace, sources, worldMatrix, dt, eyePosition = home) {
+    worldRotation.setFromRotationMatrix(worldMatrix);
     for (const hand of hands) {
       const source = sources.find((item) => item.handedness === hand.side && item.hand);
       const sourceChanged = hand.source !== source;
@@ -81,6 +151,7 @@ export function createTrackedHands(scene) {
         const pose = space && frame && referenceSpace ? frame.getJointPose(space, referenceSpace) : null;
         if (!pose) continue;
         joint.position.copy(pose.transform.position).applyMatrix4(worldMatrix);
+        joint.quaternion.copy(pose.transform.orientation).premultiply(worldRotation);
         joint.radius = Math.max(0.004, Math.min(0.012, pose.radius ?? 0.007));
         joint.valid = true;
         hand.validCount += 1;
@@ -107,7 +178,12 @@ export function createTrackedHands(scene) {
       hand.opacity += Math.max(-step, Math.min(step, target - hand.opacity));
       hand.material.opacity = hand.opacity;
       hand.group.visible = hand.opacity > 0.001;
-      if (tracked) updateInstances(hand);
+      if (hand.modelMaterial) hand.modelMaterial.opacity = hand.opacity * 0.58;
+      if (hand.model) hand.model.visible = hand.opacity > 0.001;
+      if (tracked) {
+        if (hand.model) updateModel(hand);
+        else updateInstances(hand);
+      }
     }
     return hands;
   }
@@ -118,6 +194,7 @@ export function createTrackedHands(scene) {
       hand.opacity = hand.validCount = 0;
       hand.material.opacity = 0;
       hand.group.visible = false;
+      if (hand.model) hand.model.visible = false;
       for (const joint of hand.joints.values()) joint.valid = false;
     }
   }
