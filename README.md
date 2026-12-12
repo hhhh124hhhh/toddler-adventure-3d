@@ -13,19 +13,18 @@ npm run preview   # 预览构建结果
 
 ## 3D 模型获取方式
 
-仓库**不包含** `.glb` 文件（原始模型体积 300MB+）。运行时按以下顺序自动回退加载：
+VR 版只读取本地 `public/models/`，缺少模型时会使用占位物。请在启动或构建前从 [VR 妈妈 V4 Release](https://github.com/hhhh124hhhh/toddler-adventure-3d/releases/tag/vr-mom-v4) 下载 `models-v4.zip`，将其中的 16 个 GLB 解压到 `public/models/`。已有旧模型时请先备份。
 
-1. 本地 `public/models/<name>.glb` —— 本地开发 / 离线可用
-2. jsDelivr CDN —— `models-assets` 分支，带 CORS，浏览器可直接跨域加载
-3. GitHub Release 附件 —— [models-v1](https://github.com/hhhh124hhhh/toddler-adventure-3d/releases/tag/models-v1)，人工下载来源
+也可在仓库根目录用 PowerShell 安装：
 
-手动下载全部运行时模型到本地：
-
-```bash
-gh release download models-v1 --repo hhhh124hhhh/toddler-adventure-3d --pattern '*.glb' --dir public/models
+```powershell
+gh release download vr-mom-v4 --repo hhhh124hhhh/toddler-adventure-3d --pattern models-v4.zip
+Expand-Archive models-v4.zip -DestinationPath public/models -Force
 ```
 
-Release 附件命名规则：
+只更新妈妈时，下载同一 Release 的 `mom.glb` 替换 `public/models/mom.glb`。旧版资源保留在 [models-v1](https://github.com/hhhh124hhhh/toddler-adventure-3d/releases/tag/models-v1)。
+
+旧版 Release 附件命名规则：
 
 | 前缀 | 含义 |
 | --- | --- |
@@ -43,7 +42,7 @@ src/game/      主循环与剧情数据
 src/world/     场景搭建、角色演出、模型加载
 src/ui/        UI 适配
 assets_src/    角色参考图与原始模型（模型不入库）
-public/        静态资源（模型运行时从 CDN/Release 取）
+public/        静态资源（模型由 Release 下载到本地）
 scripts/       语音生成与同步脚本
 tools/         模型生成与检查工具
 ```
