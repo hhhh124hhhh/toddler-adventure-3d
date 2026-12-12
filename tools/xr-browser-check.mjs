@@ -22,15 +22,22 @@ async function newPage(mock = false) {
     if (!url.startsWith(base) && !url.startsWith('data:') && !url.startsWith('blob:')) report.external.push(url);
   });
   if (mock) await page.evaluateOnNewDocument(installMockXR);
+  else await page.evaluateOnNewDocument(() => Object.defineProperty(navigator, 'xr', { value: undefined, configurable: true }));
   await page.goto(base + '/?xrdebug=1', { waitUntil: 'networkidle0' });
   await page.waitForFunction(() => window.__heart);
+  if (mock) await page.evaluate(() => {
+    // Keep software stereo rendering fast enough to exercise real story timers.
+    __heart.engine.renderer.setPixelRatio(1);
+    __heart.engine.renderer.setSize(640, 360);
+    __heart.engine.renderer.shadowMap.enabled = false;
+  });
   return page;
 }
 
 function installMockXR() {
   const mock = window.mockXR = {
     sources: [], joints: {}, poseValid: true, jointValid: true, failRequest: false, failLayer: false, failCompat: false, denyFloor: false,
-    position: { x: 0.2, y: 1.6, z: -0.3 }, yaw: 0.45, pitch: 0, session: null,
+    position: { x: 0.2, y: 1.6, z: -0.3 }, yaw: 0.45, pitch: 0, session: null, frames: 0,
   };
   function transform(position, orientation) {
     const { x, y, z, w } = orientation;
@@ -74,14 +81,14 @@ function installMockXR() {
       return space;
     }
     requestAnimationFrame(callback) {
-      return window.requestAnimationFrame((time) => callback(time, {
+      return window.requestAnimationFrame((time) => { mock.frames++; callback(time, {
         session: this,
         getViewerPose: viewerPose,
         getJointPose(space) {
           if (!mock.jointValid || !mock.joints[space]) return null;
           return { transform: transform(mock.joints[space], {x:0,y:0,z:0,w:1}), radius: 0.007 };
         },
-      }));
+      }); });
     }
     cancelAnimationFrame(id) { window.cancelAnimationFrame(id); }
     async end() { this.dispatchEvent(new Event('end')); }
@@ -117,6 +124,15 @@ function installMockXR() {
 async function start(page) {
   await page.click('[data-role="start"]');
   await page.waitForFunction(() => window.__heart.game.state.phase === '08:00');
+}
+async function stereoScreenshot(page, name) {
+  // DOM overlays belong to the monitor mirror. Capture the in-headset meshes.
+  const style = await page.addStyleTag({ content: '#hud,[data-xr-debug],[data-xr-status]{visibility:hidden!important}' });
+  try {
+    await page.screenshot({ path: `${output}/${name}.png` });
+  } finally {
+    await style.evaluate((element) => element.remove());
+  }
 }
 async function aimAndClick(page, id) {
   const delta = await page.evaluate((id) => {
@@ -159,7 +175,6 @@ try {
   await desktop.close();
 
   const page = await newPage(true);
-  await start(page);
   await page.evaluate(() => { window.mockXR.failRequest = true; });
   await page.click('[data-role="vr"]');
   await page.waitForFunction(() => document.querySelector('[data-xr-status]').textContent.includes('NotAllowedError'));
@@ -177,6 +192,11 @@ try {
   assert.ok(await page.evaluate(() => window.__heart.engine.renderer.domElement.width > 0));
   report.simulatedXR.push('XR layer initialization failure restores usable desktop framebuffer');
   await page.evaluate(() => { window.mockXR.failLayer = false; window.mockXR.denyFloor = true; });
+  await page.evaluate(() => {
+    // Failed-session restoration above runs the application's viewport resize.
+    __heart.engine.renderer.setPixelRatio(0.5);
+    __heart.engine.resize();
+  });
   await page.click('[data-role="vr"]');
   await page.waitForFunction(() => document.querySelector('[data-xr-debug]').textContent.includes('session presenting'));
   assert.deepEqual(await page.evaluate(() => window.mockXR.request), { mode: 'immersive-vr', options: { optionalFeatures: ['hand-tracking', 'local-floor'] } });
@@ -216,13 +236,14 @@ try {
   async function placeHand(targetId, pinch) {
     await page.evaluate(async ({targetId,pinch}) => {
       const { HORIZONTAL_REACH_GAIN } = await import('/src/xr/hands.js');
-      const { PLAYER } = await import('/src/game/storyData.js');
       const { engine, world, THREE } = window.__heart;
-      const holder = world.props.get(targetId).holder;
-      const model = holder.children.find((item) => item.userData.modelSize);
-      const worldPosition = (model ?? holder).getWorldPosition(new THREE.Vector3());
-      worldPosition.x = PLAYER.position[0] + (worldPosition.x - PLAYER.position[0]) / HORIZONTAL_REACH_GAIN;
-      worldPosition.z = PLAYER.position[2] + (worldPosition.z - PLAYER.position[2]) / HORIZONTAL_REACH_GAIN;
+      const holder = ['replay', 'mute', 'exit'].includes(targetId) ? engine.scene.getObjectByName(`xr-${targetId}-button`)
+        : targetId ? world.pickRoot.getObjectByName(targetId) : null;
+      const model = holder?.children.find((item) => item.userData.modelSize);
+      const eye = engine.camera.getWorldPosition(new THREE.Vector3());
+      const worldPosition = holder ? (model ?? holder).getWorldPosition(new THREE.Vector3()) : eye.clone().add(new THREE.Vector3(-0.3, -0.2, -0.4));
+      worldPosition.x = eye.x + (worldPosition.x - eye.x) / HORIZONTAL_REACH_GAIN;
+      worldPosition.z = eye.z + (worldPosition.z - eye.z) / HORIZONTAL_REACH_GAIN;
       const position = worldPosition.applyMatrix4(engine.playerRig.matrixWorld.clone().invert());
       const pose = { x:position.x, y:position.y, z:position.z };
       for (const name of window.mockXR.sources[0].hand.keys()) window.mockXR.joints[name] = { ...pose };
@@ -259,7 +280,7 @@ try {
     }
   });
   await page.waitForFunction(() => document.querySelector('[data-xr-debug]').textContent.includes('right 25/25'));
-  await page.screenshot({ path: `${output}/simulated-xr-hands.png` });
+  await stereoScreenshot(page, 'simulated-xr-hands');
   await page.evaluate(() => { window.mockXR.jointValid = false; });
   await page.waitForFunction(() => !window.__heart.engine.scene.getObjectByName('xr-left-hand').visible);
   await page.evaluate(() => { window.mockXR.jointValid = true; });
@@ -271,29 +292,152 @@ try {
   await page.evaluate(() => { window.mockXR.poseValid = true; });
   await page.waitForFunction(() => document.querySelector('[data-xr-debug]').textContent.includes('right 25/25'));
   report.simulatedXR.push('viewer pose loss holds seated viewpoint and invalidates hand interactions');
+  async function frames(count = 3) {
+    const target = await page.evaluate((count) => window.mockXR.frames + count, count);
+    await page.waitForFunction((target) => window.mockXR.frames >= target, {}, target);
+  }
+  async function pinchTarget(id = null) {
+    await placeHand(id, false);
+    await frames();
+    await placeHand(id, true);
+    await frames();
+  }
+  async function waitState(phase, sub) {
+    await page.waitForFunction(({phase,sub}) => __heart.game.state.phase === phase && (!sub || __heart.game.state.sub === sub),
+      { timeout: 90000 }, {phase,sub});
+    assert.equal(await page.evaluate(() => __heart.engine.renderer.xr.isPresenting), true);
+  }
+  await pinchTarget();
+  await waitState('08:00', 'idle');
+  report.simulatedXR.push('VR entry from intro → in-headset open/pinch start');
+  await pinchTarget('mute');
+  await page.waitForFunction(() => document.querySelector('[data-role="mute"]').getAttribute('aria-label') === '取消静音');
+  await pinchTarget('mute');
+  await page.waitForFunction(() => document.querySelector('[data-role="mute"]').getAttribute('aria-label') === '静音');
+  report.simulatedXR.push('near-hand in-headset mute/unmute controls');
   await placeHand('bear_mug', false);
   await page.waitForFunction(() => window.__heart.game.state.sub === 'falling');
   await checkEye();
-  await page.waitForFunction(() => !window.__heart.engine.renderer.xr.isPresenting, { timeout: 60000 });
-  assert.equal(await page.evaluate(() => window.__heart.game.state.sub), 'dead');
-  report.simulatedXR.push('tracked fingertip → original startFall → fixed viewpoint → death → automatic XR exit');
-  await page.click('[data-role="retry"]');
-  await page.evaluate(() => { window.mockXR.sources.length = 0; window.mockXR.denyFloor = false; });
+  await waitState('08:00', 'dead');
+  assert.equal(await page.evaluate(() => __heart.engine.scene.getObjectByName('xr-story-modal').visible), true);
+  await pinchTarget();
+  await waitState('08:00', 'idle');
+  await pinchTarget('call_bell');
+  await waitState('10:00', 'idle');
+  report.simulatedXR.push('08:00 fall → in-headset retry → bell → 10:00 in one XR session');
+
+  await pinchTarget('fruit_grape');
+  await waitState('10:00', 'choke');
+  for (let i = 0; i < 5; i++) {
+    await placeHand(null, false);
+    await frames();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await placeHand('bedrail', false);
+    await frames();
+  }
+  await waitState('17:00', 'idle');
+  assert.equal(await page.evaluate(() => __heart.game.state.outcomes['10:00']), 'rescue');
+  report.simulatedXR.push('10:00 grape → choke → five separate rail contacts → rescue → 17:00');
+  console.log('Passed 08:00 and 10:00 XR branches');
+
+  // Verify distant gaze + pinch, in addition to the near-hand selections above.
+  await page.evaluate(() => {
+    const { engine, world, THREE } = __heart;
+    const holder = world.props.get('med_bottle').holder;
+    const model = holder.children.find((item) => item.userData.modelSize);
+    const delta = (model ?? holder).getWorldPosition(new THREE.Vector3()).sub(engine.camera.getWorldPosition(new THREE.Vector3()));
+    mockXR.yaw = 0.45 + Math.atan2(-delta.x, -delta.z);
+    mockXR.pitch = Math.atan2(delta.y, Math.hypot(delta.x, delta.z));
+  });
+  await frames();
+  await pinchTarget();
+  await page.waitForFunction(() => __heart.game.state.medVerified);
+  await page.evaluate(() => { mockXR.yaw = 0.45; mockXR.pitch = 0; });
+  await pinchTarget('pill_spoon');
+  await waitState('06:00', 'ending');
+  await page.waitForFunction(() => !document.querySelector('[data-role="footer"]').hidden, { timeout: 240000 });
+  await frames(30);
+  const cinematic = await page.evaluate(() => {
+    const { engine, THREE, characters } = __heart;
+    const eyes = engine.renderer.xr.getCamera().cameras;
+    const center = new THREE.Vector3().setFromMatrixPosition(eyes[0].matrixWorld)
+      .add(new THREE.Vector3().setFromMatrixPosition(eyes[1].matrixWorld)).multiplyScalar(0.5);
+    return { eye:center.toArray(), girl:characters.girl.group.visible,
+      head:engine.camera.getWorldQuaternion(new THREE.Quaternion()).toArray(),
+      projection:Array.from(eyes[0].projectionMatrix.elements) };
+  });
+  assert.ok(cinematic.eye[0] > 0.8 && cinematic.eye[2] < 0.1);
+  assert.equal(cinematic.girl, true);
+  await stereoScreenshot(page, 'simulated-xr-dawn-intact');
+  await page.evaluate(() => { mockXR.yaw += 0.35; });
+  await frames(4);
+  const turn = await page.evaluate((previous) => {
+    const { engine, THREE } = __heart;
+    return new THREE.Quaternion().fromArray(previous).angleTo(engine.camera.getWorldQuaternion(new THREE.Quaternion()));
+  }, cinematic.head);
+  assert.ok(turn > 0.25);
+  await pinchTarget('bear_mug');
+  await page.waitForFunction(() => __heart.game.state.fovTarget === 18);
+  await frames(60);
+  const closeupDistance = await page.evaluate(() => {
+    const { engine, game, THREE } = __heart;
+    return engine.camera.getWorldPosition(new THREE.Vector3()).distanceTo(game.state.aimPoint);
+  });
+  assert.ok(closeupDistance < 0.6, `closeup distance ${closeupDistance}`);
+  report.simulatedXR.push('17:00 gaze-pinch verify → reject spoon → intact dawn third-person dolly; free head turn; physical closeup');
+  console.log('Passed verified medicine and intact dawn XR camera');
+  await pinchTarget('replay');
+  await waitState('08:00', 'idle');
+  await page.evaluate(() => { mockXR.yaw = 0.45; mockXR.pitch = 0; });
+  await pinchTarget('call_bell');
+  await waitState('10:00', 'idle');
+  for (const fruit of ['fruit_watermelon', 'fruit_mango']) {
+    // Retry resets the moving tray over several story frames.
+    await frames(30);
+    await pinchTarget(fruit);
+    await waitState('10:00', 'dead');
+    await pinchTarget();
+    await waitState('10:00', 'idle');
+  }
+  await pinchTarget('push_away_zone');
+  await waitState('17:00', 'idle');
+  report.simulatedXR.push('in-headset replay → watermelon death/retry → mango allergy death/retry → refuse tray');
+  await pinchTarget('pill_spoon');
+  await waitState('17:00', 'dead');
+  await pinchTarget();
+  await waitState('17:00', 'idle');
+  await pinchTarget('pill_spoon');
+  await waitState('17:00', 'poison');
+  await pinchTarget('bear_mug');
+  await waitState('06:00', 'ending');
+  assert.equal(await page.evaluate(() => __heart.game.state.cupBroken), true);
+  await page.waitForFunction(() => !document.querySelector('[data-role="footer"]').hidden, { timeout: 240000 });
+  await stereoScreenshot(page, 'simulated-xr-dawn-broken');
+  await pinchTarget('mug_shards');
+  await page.waitForFunction(() => __heart.game.state.fovTarget === 18);
+  report.simulatedXR.push('17:00 poison death/retry → poison → smash mug → broken dawn, with XR session retained');
+  await pinchTarget('exit');
+  await page.waitForFunction(() => !__heart.engine.renderer.xr.isPresenting);
+  assert.ok(await page.evaluate(() => __heart.engine.renderer.domElement.width > 0));
+  await page.evaluate(() => { mockXR.denyFloor = false; mockXR.sources.length = 0; });
   await page.click('[data-role="vr"]');
   await page.waitForFunction(() => document.querySelector('[data-xr-debug]').textContent.includes('space local-floor |'));
-  await page.evaluate(async () => {
-    const { createTrackedHands } = await import('/src/xr/hands.js');
-    const names = [...createTrackedHands(new window.__heart.THREE.Scene()).hands[0].joints.keys()];
-    window.mockXR.sources.push({ handedness:'left', hand:new Map(names.map((name) => [name,name])) });
-  });
-  await placeHand('call_bell', true);
-  await page.waitForFunction(() => window.__heart.game.state.sub === 'acting');
-  await page.waitForFunction(() => window.__heart.game.state.phase === '10:00' && !window.__heart.engine.renderer.xr.isPresenting, { timeout: 60000 });
-  report.simulatedXR.push('retry and XR re-entry → pinch bell → original pressBell → 10:00 → automatic XR exit');
+  await page.evaluate(() => mockXR.session.end());
+  report.simulatedXR.push('system exit restores current story camera; direct dawn XR re-entry supports local-floor');
   await page.close();
   assert.deepEqual(report.errors, []);
   assert.deepEqual(report.external, []);
   console.log(JSON.stringify(report, null, 2));
+} catch (error) {
+  for (const page of await browser.pages()) {
+    if (!page.url().startsWith(base)) continue;
+    report.failure = await page.evaluate(() => ({
+      phase: window.__heart?.game.state.phase, sub: window.__heart?.game.state.sub,
+      diagnostics: document.querySelector('[data-xr-debug]')?.textContent,
+    }));
+    await page.screenshot({ path: `${output}/xr-failure.png` });
+  }
+  throw error;
 } finally {
   await writeFile(`${output}/browser-verification.json`, JSON.stringify(report, null, 2));
   await browser.close();

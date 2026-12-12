@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { Euler, Group, Matrix4, PerspectiveCamera, Quaternion, Scene, Vector3 } from 'three';
+import { BoxGeometry, Euler, Group, Matrix4, Mesh, MeshBasicMaterial, PerspectiveCamera, Quaternion, Scene, Vector3 } from 'three';
 import { createGestures } from '../src/xr/gestures.js';
 import { createSeatedRig } from '../src/xr/seatedRig.js';
 import { createTrackedHands } from '../src/xr/hands.js';
+import { createSceneInteractions, sceneTargetIds } from '../src/xr/interactions.js';
 
 const mug = new Vector3(0.9, 0.775, 0.14);
 const bell = new Vector3(0.8, 0.745, 0.25);
@@ -98,4 +99,80 @@ assert.equal(tracked.hands[0].validCount, 0);
 assert.equal(joints.get('index-finger-tip').valid, false);
 tracked.reset();
 assert.equal(tracked.hands[0].group.visible, false);
-console.log('XR checks passed — gestures, cooldown, pose loss, seated coordinates, vignette, fade and restoration.');
+
+assert.deepEqual(sceneTargetIds({ phase: '10:00', sub: 'choke' }), ['bedrail']);
+assert.deepEqual(sceneTargetIds({ phase: '17:00', sub: 'idle', medVerified: true }), ['pill_spoon']);
+assert.deepEqual(sceneTargetIds({ phase: '17:00', sub: 'acting' }), []);
+assert.deepEqual(sceneTargetIds({ phase: '06:00', sub: 'ending', cupBroken: true }), ['mug_shards']);
+
+const pickRoot = new Group();
+const fruit = new Group();
+fruit.name = 'fruit_grape';
+fruit.position.set(0.3, 1, -0.5);
+pickRoot.add(fruit);
+const rail = new Group();
+rail.name = 'bedrail';
+rail.position.set(0.5, 0.9, 0);
+const proxy = new Mesh(new BoxGeometry(0.06, 0.4, 1), new MeshBasicMaterial());
+proxy.userData.noShadow = true;
+rail.add(proxy);
+pickRoot.add(rail);
+pickRoot.updateMatrixWorld(true);
+const interactions = createSceneInteractions({ scene: new Scene(), camera, world: { pickRoot } });
+const chooseState = { phase: '10:00', sub: 'idle' };
+const setPinch = (closed, location) => {
+  index.position.copy(location);
+  thumb.position.copy(location).add(new Vector3(closed ? 0.01 : 0.04, 0, 0));
+};
+setPinch(true, fruit.position);
+assert.equal(interactions.update([hand], chooseState, 10, true, null).action, null);
+setPinch(false, fruit.position);
+interactions.update([hand], chooseState, 10.1, true, null);
+setPinch(true, fruit.position);
+assert.equal(interactions.update([hand], chooseState, 10.2, true, null).action, 'fruit_grape');
+assert.equal(interactions.update([hand], chooseState, 11, true, null).action, null);
+index.valid = false;
+interactions.update([hand], chooseState, 12, true, null);
+index.valid = true;
+assert.equal(interactions.update([hand], chooseState, 13, true, null).action, null);
+setPinch(false, fruit.position);
+interactions.update([hand], chooseState, 14, true, 'retry');
+setPinch(true, fruit.position);
+assert.equal(interactions.update([hand], chooseState, 15, true, 'retry').action, 'retry');
+interactions.reset();
+const chokeState = { phase: '10:00', sub: 'choke' };
+for (let i = 0; i < 5; i++) {
+  setPinch(false, new Vector3(0, 1, 1));
+  assert.equal(interactions.update([hand], chokeState, 20 + i, true, null).action, null);
+  setPinch(false, new Vector3(0.5, 0.9, 0));
+  assert.equal(interactions.update([hand], chokeState, 20.5 + i, true, null).action, 'bedrail');
+  assert.equal(interactions.update([hand], chokeState, 20.6 + i, true, null).action, null);
+}
+
+playerRig.position.set(0, 1.08, 0.45);
+playerRig.quaternion.identity();
+pose.transform.position.set(0.3, 1.6, -0.2);
+pose.transform.orientation = initialRotation;
+rig.begin();
+const thirdPerson = new Vector3(1.85, 2.2, 1.15);
+const keepsake = new Vector3(1.05, 0.1, 0.45);
+for (let i = 0; i < 400; i++) {
+  rig.prepare();
+  playerRig.position.lerp(thirdPerson, 1 - Math.exp(-2.2 / 72));
+  rig.update(pose, { cinematic: true, aimPoint: keepsake, dt: 1 / 72 });
+}
+const eye = new Vector3().copy(pose.transform.position).applyMatrix4(playerRig.matrixWorld);
+assert.ok(eye.distanceTo(thirdPerson) < 0.001);
+const beforeTurn = playerRig.quaternion.clone().multiply(pose.transform.orientation);
+pose.transform.orientation = new Quaternion().setFromEuler(new Euler(0, 0.9, 0, 'YXZ'));
+rig.prepare();
+rig.update(pose, { cinematic: true, aimPoint: keepsake, dt: 1 / 72 });
+const afterTurn = playerRig.quaternion.clone().multiply(pose.transform.orientation);
+assert.ok(Math.abs(beforeTurn.angleTo(afterTurn) - 0.2) < 0.001);
+pose.transform.position.add(new Vector3(0.5, -0.2, 0.3));
+rig.prepare();
+rig.update(pose, { cinematic: true, aimPoint: keepsake, dt: 1 / 72 });
+assert.ok(new Vector3().copy(pose.transform.position).applyMatrix4(playerRig.matrixWorld).distanceTo(thirdPerson) < 0.001);
+rig.end({ currentStory: true });
+assert.ok(playerRig.position.distanceTo(thirdPerson) < 0.001);
+console.log('XR checks passed — 08:00 gestures, all-scene selections, modal pinch, rail retraction, pose loss, seated anchor and third-person head rotation.');
