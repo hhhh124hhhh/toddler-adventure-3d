@@ -200,7 +200,7 @@ for (let i = 0; i < 400; i++) {
   rig.update(pose, { cinematic: true, aimPoint: keepsake, closeup: true, dt: 1 / 72 });
 }
 const closeupEye = new Vector3().copy(pose.transform.position).applyMatrix4(playerRig.matrixWorld);
-assert.ok(Math.abs(closeupEye.distanceTo(keepsake) - 0.42) < 0.001);
+assert.ok(closeupEye.distanceTo(new Vector3(1.8, 1.45, 1.1)) < 0.001);
 rig.end();
 
 const lightScene = new Scene();
