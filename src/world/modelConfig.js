@@ -162,7 +162,7 @@ export const MODEL_CONFIG = {
   mom: {
     path: '/models/mom.glb',
     fit: 'height',
-    targetHeightM: 1.63,
+    targetHeightM: 1.75,
     rotationY: 180, // v2fun 导出默认朝 +Z，转 180° 让妈妈正面朝病床
     offset: [0, 0, 0],
     groundToY: 'base',
@@ -170,8 +170,8 @@ export const MODEL_CONFIG = {
     // 材质美颜清洗参数（characters.js 的 cleanCharacterMaterials 使用）
     material: {
       roughness: 0.88, // 哑光：去掉 AI 生硬油光
-      emissive: 0x4a3228, // 暖肤色提亮：任何角度都不出黑脸
-      emissiveIntensity: 0.22,
+      emissive: 0x3a241b, // 暖肤色提亮：任何角度都不出黑脸
+      emissiveIntensity: 0.04,
     },
   },
   girl: {
