@@ -4,35 +4,52 @@ import * as THREE from 'three';
 export function attachMomDetails(root) {
   let body;
   root.traverse(node => {
-    if (node.isSkinnedMesh && node.geometry.attributes.position.count === 126230) body = node;
+    if (node.isSkinnedMesh && (node.userData.momStyle === 'teal-v4' ||
+        node.geometry.attributes.position.count === 126230)) body = node;
   });
   if (!body || body.skeleton.bones[58]?.name !== 'LeftUpLeg') return;
-  addSkirtInset(body);
+  const teal = body.userData.momStyle === 'teal-v4';
+  if (!teal) addSkirtInset(body);
+  const face = teal
+    ? { eyes: [-.054, .912, .053, .912], size: [.028, .016], mouth: [0, .045, .83], slope: .11 }
+    : { eyes: [-.035, .844, .043, .847], size: [.023, .0165], mouth: [.003, .036, .782], slope: .16 };
+  const eyeShader = `
+    uniform vec4 eyeCenters;
+    uniform vec2 eyeSize;
+    vec2 eyeOffset(vec2 p) {
+      return (p - (p.x < 0. ? eyeCenters.xy : eyeCenters.zw)) / eyeSize;
+    }
+  `;
 
   const blink = { value: 0 };
   const concern = { value: 0 };
   body.material = body.material.clone();
   body.material.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, { blink, concern });
-    shader.vertexShader = `
+    shader.uniforms.eyeCenters = { value: new THREE.Vector4(...face.eyes) };
+    shader.uniforms.eyeSize = { value: new THREE.Vector2(...face.size) };
+    shader.uniforms.mouth = { value: new THREE.Vector3(...face.mouth) };
+    shader.uniforms.eyeSlope = { value: face.slope };
+    shader.vertexShader = eyeShader + `
+      uniform vec3 mouth;
       varying vec3 restPosition;
       uniform float concern;
       uniform float blink;
     ` + shader.vertexShader.replace('#include <beginnormal_vertex>', `
       #include <beginnormal_vertex>
-      vec2 center = position.x < 0. ? vec2(-.035,.844) : vec2(.043,.847);
-      vec2 offset = (position.xy - center) / vec2(.023,.0165);
+      vec2 offset = eyeOffset(position.xy);
       float lid = (1. - smoothstep(.72, 1.48, length(offset))) * smoothstep(.085,.105,position.z);
-      vec3 lidNormal = normalize(vec3(center.x * 6. + offset.x * .15, offset.y * .24, 1.));
+      vec3 lidNormal = normalize(vec3(position.x * 6., offset.y * .24, 1.));
       objectNormal = mix(objectNormal, lidNormal, lid * blink * .93);
     `).replace('#include <begin_vertex>', `
       #include <begin_vertex>
       restPosition = position;
       // Relax the upturned corners without moving the jaw or the teeth.
-      vec2 corner = (vec2(abs(position.x - .003), position.y) - vec2(.036, .782)) / vec2(.025, .018);
+      vec2 corner = (vec2(abs(position.x - mouth.x), position.y) - mouth.yz) / vec2(.025, .018);
       transformed.y -= (.004 + .008 * concern) * exp(-dot(corner, corner)) * smoothstep(.08, .115, position.z);
     `);
-    shader.fragmentShader = `
+    shader.fragmentShader = eyeShader + `
+      uniform float eyeSlope;
       varying vec3 restPosition;
       uniform float blink;
     ` + shader.fragmentShader.replace('#include <map_fragment>', `
@@ -40,10 +57,9 @@ export function attachMomDetails(root) {
       if (blink > 0. && restPosition.z > .085 && restPosition.y > .82) {
         // Asymmetric painted eyes, measured in the original front projection.
         bool leftSide = restPosition.x < .0;
-        vec2 eye = leftSide ? vec2(-.035, .844) : vec2(.043, .847);
-        vec2 q = (restPosition.xy - eye) / vec2(.023, .0165);
+        vec2 q = eyeOffset(restPosition.xy);
         q.x *= leftSide ? -1. : 1.;
-        q.y -= .16 * q.x;
+        q.y -= eyeSlope * q.x;
         float arch = sqrt(max(0., 1. - q.x*q.x));
         float lash = mix(arch, -.67 * arch, blink);
         float mask = (1. - smoothstep(.88, 1.25, length(q))) * smoothstep(0., .16, blink);
