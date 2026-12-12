@@ -4,6 +4,7 @@ import { createEngine } from './core/engine.js';
 import { createInput } from './core/input.js';
 import { buildWard } from './world/roomBuilder.js';
 import { createCharacters } from './world/characters.js';
+import { createHourglass } from './world/hourglass.js';
 import { PLAYER } from './game/storyData.js';
 import { createGameLoop } from './game/loop.js';
 import { createUI } from './ui/uiAdapter.js';
@@ -48,7 +49,10 @@ const input = createInput({
   onTrigger: (id) => game?.onTrigger(id),
 });
 
-game = createGameLoop({ engine, world, ui, input, vfx: engine.vfx, characters });
+// 死亡结局的沙漏：浮在眼前，倒置即时光倒流（VR 手势 / 结算卡按钮都能触发）
+const hourglass = createHourglass({ camera: engine.camera, renderer: engine.renderer });
+
+game = createGameLoop({ engine, world, ui, input, vfx: engine.vfx, characters, hourglass });
 
 // ---------- WebXR 可选接入（不支持就静默不显示） ----------
 engine.onSessionStart(() => engine.attachControllers(input));
@@ -56,7 +60,7 @@ engine.xrSupported().then((ok) => ui.setVRAvailable(ok));
 
 // 仅开发模式：暴露调试句柄，方便在控制台定位道具 / 校验机位（生产构建会被剔除）
 if (import.meta.env.DEV) {
-  window.__heart = { THREE, engine, world, game, input, ui, vfx: engine.vfx, characters, audio, audioState: audio.debugState };
+  window.__heart = { THREE, engine, world, game, input, ui, vfx: engine.vfx, characters, hourglass, audio, audioState: audio.debugState };
 
   /**
    * 3D 模型调试句柄：

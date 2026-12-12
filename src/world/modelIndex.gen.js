@@ -60,6 +60,12 @@ export const MODEL_INDEX = {
       "hasSkin": false,
       "boneNames": []
     },
+    "hourglass.glb": {
+      "bytes": 213060,
+      "animations": [],
+      "hasSkin": false,
+      "boneNames": []
+    },
     "med_bottle.glb": {
       "bytes": 210536,
       "animations": [],

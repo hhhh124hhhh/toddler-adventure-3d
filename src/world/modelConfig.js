@@ -125,6 +125,16 @@ export const MODEL_CONFIG = {
     doubleSide: true,
     proxy: true,
   },
+  hourglass: {
+    path: '/models/hourglass.glb',
+    // 死亡结局的沙漏：按高度等比缩放，挂在相机下浮在眼前（见 src/world/hourglass.js）
+    fit: 'height',
+    targetHeightM: 0.2,
+    rotationY: 0,
+    offset: [0, 0, 0],
+    groundToY: 'center',
+    doubleSide: true,
+  },
 
   // ---------------------------------------------------------------- 果盘子项
   fruit_watermelon: {

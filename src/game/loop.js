@@ -54,7 +54,8 @@ const LABELS = {
   bedrail: '金属护栏',
 };
 
-export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characters }) {
+export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characters, hourglass: hourglassArg }) {
+  const hourglass = hourglassArg ?? null; // 死亡结局的沙漏（模型缺席时静默降级）
   const { renderer, camera, playerRig } = engine;
   const chars = characters ?? null; // 角色演出层（妈妈 NPC + 第一人称幼童小手），缺省时全部静默跳过
   const vfx = vfxArg ?? engine.vfx; // 轻量特效层：贴脸生理罩 / 假体积光束 / 交互粒子
@@ -355,6 +356,7 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
     ui.setHover(null);
     ui.hideDeath();
     ui.hideEnding();
+    hourglass?.hide();
     world.setMedLabelVisible(false);
 
     ui.setClock(phase, cfg.label);
@@ -406,6 +408,24 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
     return null;
   }
 
+  /** 原地重玩当前时段：只累加统计，不清空本局记录 */
+  function retryPhase(phase) {
+    state.totalRetries += 1;
+    state.phaseRetries[phase] += 1;
+    state.medVerified = false;
+    enterPhase(phase);
+  }
+
+  /** 沙漏倒置完成 → 时光倒流：闪白 + 黑屏，然后原地重开当前时段 */
+  function rewind(phase) {
+    if (state.sub !== 'dead') return;
+    state.sub = 'rewinding';
+    ui.hideDeath();
+    vfx.flash(0.55, 0.25);
+    ui.setBlackout(true);
+    after(0.9, () => retryPhase(phase));
+  }
+
   function die(death, phase) {
     state.sub = 'dead';
     clearTimers();
@@ -418,6 +438,10 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
     ui.setPrompt(null);
     ui.setHover(null);
     input.setEnabled(false);
+    // 沙漏要浮现在眼前：08:00 坠床是「闭眼 + 黑屏」进死亡的，这里把眼睛睁开、黑屏撤掉，
+    // 否则 3D 沙漏会被黑屏盖住（结算卡是 HTML 层，仍然浮在最上面）
+    ui.setBlackout(false);
+    vfx.openEyes(0.5);
     // 结算卡弹出 0.35s 后自动触发对应的长辈唠叨（无音频文件则静默跳过）
     const nagKey = nagVoiceKey(phase, state.eatenFruit);
     if (nagKey) after(0.35, () => audio.playVoice(nagKey));
@@ -427,13 +451,17 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
       nag: death.nag,
       buttonLabel: death.retry,
       onRetry: () => {
-        // 原地重玩当前时段：只累加统计，不清空本局记录
-        state.totalRetries += 1;
-        state.phaseRetries[phase] += 1;
-        state.medVerified = false;
-        enterPhase(phase);
+        // 沙漏在眼前：先让它倒过来（时光倒流），已经在倒置时忽略重复点击
+        if (hourglass?.visible) {
+          hourglass.invert();
+          return;
+        }
+        retryPhase(phase);
       },
     });
+    // 眼前浮现沙漏：VR 手势抓满 0.4s 或点结算卡按钮都会倒置
+    hourglass?.show();
+    hourglass?.onInverted(() => rewind(phase));
   }
 
   // ------------------------------------------------------------ 08:00 危机一
@@ -862,6 +890,7 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
     runTimers(dt);
     vfx.update(dt); // 特效层统一步进（内部已 Math.min(dt, 0.05)）
     chars?.update(dt); // 角色演出层：妈妈动作 + 第一人称小手
+    hourglass?.update(dt); // 死亡结局沙漏：浮现 / 自转 / 倒置翻转 / 沙流
 
     // 坠床：短促重心失衡下坠（0.26s），随后黑屏 + 沉闷重击
     if (state.fall) {
@@ -1037,6 +1066,8 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
       transitionTo,
       startDawn,
       smash: () => smashMug(),
+      /** 直接进死亡结算（验收沙漏浮现 / 倒置 / 重开用） */
+      die: (phase = '08:00') => die(STORY[phase].death, phase),
       poison: () => startPoison(),
       choke: (fruit) => eatFruit(fruit ?? 'fruit_grape'),
       pushTray: () => pushTrayAway(),
