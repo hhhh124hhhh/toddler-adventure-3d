@@ -60,6 +60,12 @@ export const MODEL_INDEX = {
       "hasSkin": false,
       "boneNames": []
     },
+    "hourglass.glb": {
+      "bytes": 213060,
+      "animations": [],
+      "hasSkin": false,
+      "boneNames": []
+    },
     "med_bottle.glb": {
       "bytes": 210536,
       "animations": [],
@@ -67,16 +73,42 @@ export const MODEL_INDEX = {
       "boneNames": []
     },
     "mom.glb": {
-      "bytes": 476324,
-      "animations": [],
-      "hasSkin": false,
-      "boneNames": []
-    },
-    "mom_max_draft.glb": {
-      "bytes": 484776,
-      "animations": [],
-      "hasSkin": false,
-      "boneNames": []
+      "bytes": 7193396,
+      "animations": [
+        "Armature",
+        "idle_tired",
+        "lean_feed",
+        "panic_hug",
+        "turn_phone",
+        "mocap_1",
+        "mocap_2",
+        "mocap_3",
+        "mocap_4"
+      ],
+      "hasSkin": true,
+      "boneNames": [
+        "RightHandThumb4",
+        "RightHandThumb3",
+        "RightHandThumb2",
+        "RightHandThumb1",
+        "RightHandIndex4",
+        "RightHandIndex3",
+        "RightHandIndex2",
+        "RightHandIndex1",
+        "RightHandMiddle4",
+        "RightHandMiddle3",
+        "RightHandMiddle2",
+        "RightHandMiddle1",
+        "RightHandRing4",
+        "RightHandRing3",
+        "RightHandRing2",
+        "RightHandRing1",
+        "RightHandPinky4",
+        "RightHandPinky3",
+        "RightHandPinky2",
+        "RightHandPinky1",
+        "RightHand"
+      ]
     },
     "mug_shards.glb": {
       "bytes": 192996,
@@ -101,18 +133,37 @@ export const MODEL_INDEX = {
       "animations": [],
       "hasSkin": false,
       "boneNames": []
-    },
-    "toddler_hand_r_draft.glb": {
-      "bytes": 199732,
-      "animations": [],
-      "hasSkin": false,
-      "boneNames": []
     }
   },
   "mom": {
     "primary": "mom.glb",
-    "primarySkinned": false,
-    "slots": {}
+    "primarySkinned": true,
+    "slots": {
+      "idle_tired": {
+        "file": "mom.glb",
+        "clip": "idle_tired",
+        "clipIndex": 1,
+        "source": "primary"
+      },
+      "lean_feed": {
+        "file": "mom.glb",
+        "clip": "lean_feed",
+        "clipIndex": 2,
+        "source": "primary"
+      },
+      "turn_phone": {
+        "file": "mom.glb",
+        "clip": "turn_phone",
+        "clipIndex": 4,
+        "source": "primary"
+      },
+      "panic_hug": {
+        "file": "mom.glb",
+        "clip": "panic_hug",
+        "clipIndex": 3,
+        "source": "primary"
+      }
+    }
   }
 };
 
