@@ -26,6 +26,7 @@ export function createInput({ renderer, camera, playerRig, pickRoot, limits = {}
 
   let drag = null;
   let pointerInside = false;
+  let xrActive = false;
   /** 最近一次射线命中的世界坐标（声波环等反馈特效用真实击中点） */
   const lastHitPoint = new THREE.Vector3();
   let lastHover = null;
@@ -39,6 +40,11 @@ export function createInput({ renderer, camera, playerRig, pickRoot, limits = {}
     /** 剧情运镜用：设置后视角自动缓动到目标（结局聚焦），此时忽略手动拖拽 */
     lookTarget: null,
     setEnabled,
+    setXRActive(v) {
+      xrActive = v;
+      drag = null;
+      if (v) onHover?.(null);
+    },
     attachXRController,
     resetView,
     update,
@@ -70,7 +76,7 @@ export function createInput({ renderer, camera, playerRig, pickRoot, limits = {}
   }
 
   dom.addEventListener('pointerdown', (e) => {
-    if (!api.enabled) return;
+    if (xrActive || !api.enabled) return;
     updatePointer(e);
     drag = { x: e.clientX, y: e.clientY, moved: 0 };
     try {
@@ -81,6 +87,7 @@ export function createInput({ renderer, camera, playerRig, pickRoot, limits = {}
   });
 
   dom.addEventListener('pointermove', (e) => {
+    if (xrActive) return;
     updatePointer(e);
     if (!drag || !api.enabled || api.lookTarget) return;
     const dx = e.clientX - drag.x;
@@ -96,7 +103,7 @@ export function createInput({ renderer, camera, playerRig, pickRoot, limits = {}
     // 防误触：拖拽位移 < 6px 才算“点击即交互”
     const isClick = drag && drag.moved < 6;
     drag = null;
-    if (!isClick || !api.enabled) return;
+    if (xrActive || !isClick || !api.enabled) return;
     const id = pickFromPointer();
     if (id) onTrigger?.(id); // 抽象事件
   });
@@ -167,7 +174,7 @@ export function createInput({ renderer, camera, playerRig, pickRoot, limits = {}
     );
     controller.add(line);
     controller.addEventListener('selectstart', () => {
-      if (!api.enabled) return;
+      if (xrActive || !api.enabled) return;
       const id = pickFromController(controller);
       if (id) onTrigger?.(id);
     });
@@ -176,6 +183,7 @@ export function createInput({ renderer, camera, playerRig, pickRoot, limits = {}
 
   // ---------- 每帧 ----------
   function update(rawDt) {
+    if (xrActive) return;
     const dt = Math.min(rawDt, 0.05);
 
     if (api.lookTarget) {

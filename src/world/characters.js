@@ -5,6 +5,7 @@ import { loadGlb } from './modelSource.js';
 import { modelConfig } from './modelConfig.js';
 import { MODEL_INDEX, hasModelFile } from './modelIndex.gen.js';
 import { analyzeHandGeometry } from './handGeom.js';
+import { attachMomDetails } from './momDetails.js';
 
 /**
  * 角色演出层：陪护妈妈 NPC + 第一人称幼童小胖手。
@@ -20,29 +21,11 @@ import { analyzeHandGeometry } from './handGeom.js';
 const DEG = Math.PI / 180;
 const damp = THREE.MathUtils.damp;
 
-/**
- * 头颈微动（去恐怖谷）参数。
- * mom.glb 没有眼球 / 眼睑 / 下颌骨骼，也没有 blendshape —— 表情是雕刻死的。
- * 一张完全静止、又正对镜头的脸就是蜡像感，所以每帧在动画之后叠一层：
- *   ① 把脸从相机方向转开（awayMin ~ awayMax），眼睛不再直视玩家；
- *   ② 头压低一点，视线落到孩子身上而不是镜头里；
- *   ③ 呼吸式点头 / 侧头 + 每隔几秒一次缓慢「走神」。
- */
-const HEAD_LIFE = {
-  awayMin: 22 * DEG, // 脸至少从镜头转开这么多（四分之三侧脸，眼睛不再对镜头）
-  awayGain: 0.35, // 相机越偏，转开越多（按水平夹角比例）
-  awayMax: 38 * DEG,
-  down: 5 * DEG, // 头压低（玩家在下方，压太多反而正对镜头）
-  tilt: 5 * DEG, // 头微微歪一点：僵直的脖子是蜡像感的主要来源
-  lambda: 2.2, // 阻尼：慢一点才像人，不像伺服电机
-};
-
+// Add a limited neck correction after the captured pose.
 const _lifeCam = new THREE.Vector3();
 const _lifeToCam = new THREE.Vector3();
 const _lifeFace = new THREE.Vector3();
-const _lifeA = new THREE.Vector3();
-const _lifeB = new THREE.Vector3();
-const _lifeC = new THREE.Vector3();
+const _lifeDirection = new THREE.Vector3();
 const _lifeX = new THREE.Vector3();
 const _lifePQ = new THREE.Quaternion();
 const _lifeQ = new THREE.Quaternion();
@@ -1084,17 +1067,15 @@ class MomController {
     this.turnOffset = 0;
     this.nodT = 0;
 
-    // ---- 头颈微动状态（见 HEAD_LIFE）----
     this.lifeBones = null; // { head, pivot }：支点插在颈骨上方，不受动画驱动
     this.lifeT = 0;
-    this.lifeSide = 0; // 往哪一侧转开（带滞回，避免左右抖动）
     this.lifeYaw = 0;
     this.lifePitch = 0;
     this.lifeRoll = 0;
     this.glanceT = 1.5;
     this.glanceSeed = 20261;
     this.glanceYaw = 0;
-    this.glancePitch = 0;
+
 
     // ---- 一主多动：主模型 / 外部动作片段 / 右手骨骼 / 持物状态 ----
     this.handBone = null;      // 右手骨骼（果盘 / 药勺 / 手机的挂点）
@@ -1132,8 +1113,8 @@ class MomController {
   }
 
   /** 让妈妈面向某个世界坐标（默认：病床上的玩家） */
-  setFacingTarget(target) {
-    const dir = target.clone().sub(this.group.position);
+  setFacingTarget(target, origin = this.group.position) {
+    const dir = target.clone().sub(origin);
     dir.y = 0;
     if (dir.lengthSq() < 1e-6) return;
     dir.normalize();
@@ -1267,9 +1248,9 @@ class MomController {
     if (this.current === next) return;
     next.reset();
     next.setEffectiveTimeScale(name === 'idle_tired' ? 0.65 : 1);
-    next.enabled = true;
+    next.setEffectiveWeight(1).play();
     if (this.current) this.current.crossFadeTo(next, 0.35, false);
-    else next.play();
+
     this.current = next;
   }
 
@@ -1336,6 +1317,7 @@ class MomController {
         });
         // 材质美颜清洗：AI 妈妈是金属度 1 + 脏贴图，不洗就是「黑脸黑手」
         cleanCharacterMaterials(holder, cfg.material);
+        this.updateDetails = attachMomDetails(root);
 
         this.placeholder.root.visible = false;
         this.group.add(holder);
@@ -1400,13 +1382,13 @@ class MomController {
     this.actionTime += dt;
     // 「端东西」与破晓姿态接管：必须排在位移计算之前（它们要改 target）
     this.applyCarrySpot();
-    this.applyDawnPose();
     // 位置 / 朝向平滑推进
     dampVec3(this.group.position, this.targetPos, 3.2, dt);
     this.group.rotation.y = damp(this.group.rotation.y, this.targetYaw, 3.4, dt);
 
     if (this.mixer && this.usingGlb) {
       this.mixer.update(dt);
+      this.updateDetails?.(dt, this.action);
       this.applyHeadLife(dt); // 必须在 mixer 之后：mixer 每帧重写骨骼，叠加不会累积
       return;
     }
@@ -1452,21 +1434,6 @@ class MomController {
   }
 
   /**
-   * 破晓结局：妈妈侧身面向镜头。
-   * 原流程让她面朝萌萌，镜头里只剩后脑和辫子 —— 观众看不到她的脸。
-   * 这里把朝向转 70°，既保留"她在看孩子"的侧身读法，也把脸露给镜头。
-   */
-  applyDawnPose() {
-    if (!this.dawnMode) return;
-    if (this.action === 'panic_hug') this.action = 'dawn_hug';
-    this.turnOffset = 62 * DEG; // 从「面向萌萌」再转 62° → 正脸转向镜头（-95 是反方向）
-    this.targetYaw = (this.baseYaw ?? 0) + this.turnOffset;
-    // 站位也挪一下：白瓷小杯停在白色床单前几乎看不见，
-    // 挪到妈妈深色衣服前才认得出来 —— "妈妈把水杯轻轻翻了过来"这句才成立。
-    this.targetPos.set(1.35, 0, 0.45);
-  }
-
-  /**
    * 头颈微动：让雕刻死的脸「别像蜡像」。
    *
    * 偏移施加在颈骨上方的支点上，绝不改动画骨骼：
@@ -1488,76 +1455,40 @@ class MomController {
     const toCam = _lifeToCam.setFromMatrixPosition(head.matrixWorld).sub(_lifeCam).negate().normalize();
     const face = _lifeFace.set(0, 0, 1).transformDirection(head.matrixWorld);
 
-    // ---- ① 脸从镜头转开（在水平面里算，绕世界 +Y）----
-    const faceH = _lifeA.set(face.x, 0, face.z);
-    const camH = _lifeB.set(toCam.x, 0, toCam.z);
-    let sep = 0;
-    if (faceH.lengthSq() > 1e-6 && camH.lengthSq() > 1e-6) {
-      faceH.normalize();
-      camH.normalize();
-      sep = Math.acos(THREE.MathUtils.clamp(faceH.dot(camH), -1, 1));
-      const probe = 0.12;
-      _lifeC.copy(faceH).applyAxisAngle(_worldUp, probe);
-      const dPos = _lifeC.dot(camH);
-      _lifeC.copy(faceH).applyAxisAngle(_worldUp, -probe);
-      const dNeg = _lifeC.dot(camH);
-      if (this.lifeSide === 0) this.lifeSide = dPos < dNeg ? 1 : -1;
-      else {
-        // 只有明显更该往另一边时才换边（滞回：相机在正前方时不来回抖）
-        const mine = this.lifeSide > 0 ? dPos : dNeg;
-        const other = this.lifeSide > 0 ? dNeg : dPos;
-        if (other < mine - 0.06) this.lifeSide = -this.lifeSide;
-      }
-    }
+    // Only feed and idle invite eye contact. Leave authored turns and hugs alone.
+    const feeding = this.action === 'lean_feed';
+    const attention = this.dawnMode ? 0 : feeding ? 0.68 : this.action === 'idle_tired' ? 0.36 : 0;
+    const yawError = Math.atan2(face.z * toCam.x - face.x * toCam.z,
+      face.x * toCam.x + face.z * toCam.z);
+    const pitchError = Math.asin(face.y) - Math.asin(toCam.y);
+    const { clamp, smoothstep } = THREE.MathUtils;
+    const engagement = attention * smoothstep(face.dot(toCam), 0.12, 0.65);
 
-    // 相机在正上 / 正下方（破晓俯拍）或情绪高点时减弱，保住「她在看孩子」
-    const flat = THREE.MathUtils.clamp(1 - Math.abs(toCam.y) * 0.5, 0.5, 1);
-    const beat = this.action === 'panic_hug' || this.action === 'dawn_hug' ? 0.45 : 1;
-    const k = flat * beat * (this.dawnMode ? 0.5 : 1);
-    const yawTarget =
-      this.lifeSide *
-      k *
-      THREE.MathUtils.clamp(
-        HEAD_LIFE.awayMin + sep * HEAD_LIFE.awayGain,
-        HEAD_LIFE.awayMin,
-        HEAD_LIFE.awayMax
-      );
-    // 本地 +X 轴正转 = 脸朝下（右手系，实测三轴正交且无镜像）
-    const pitchTarget = k * HEAD_LIFE.down;
-
-    // ---- ③ 活着的微动 ----
-    const microYaw = Math.sin(t * 0.37) * 0.03 + Math.sin(t * 0.83 + 1.3) * 0.012;
-    const microPitch = Math.sin(t * 1.35) * 0.012 + Math.sin(t * 0.53 + 0.6) * 0.014;
-    const microRoll = Math.sin(t * 0.29 + 0.4) * 0.022 + Math.sin(t * 0.71 + 2.1) * 0.008;
-
-    // 走神：每 2.6~4.2 秒换一个注视落点
+    // Briefly lower attention towards the tray, then return to the child.
     this.glanceT -= dt;
     if (this.glanceT <= 0) {
       this.glanceSeed = (this.glanceSeed * 16807) % 2147483647;
-      const r1 = this.glanceSeed / 2147483647 - 0.5;
-      this.glanceSeed = (this.glanceSeed * 16807) % 2147483647;
-      const r2 = this.glanceSeed / 2147483647 - 0.5;
-      this.glanceT = 2.4 + (r1 + 0.5) * 2.4;
-      this.glanceYaw = r1 * 0.16;
-      this.glancePitch = r2 * 0.08;
+      const sample = this.glanceSeed / 2147483647;
+      this.glanceT = 3 + sample * 2;
+      this.glanceYaw = (sample - 0.5) * 6 * DEG;
     }
+    const glance = 1 - smoothstep(this.glanceT, 0.18, 0.85);
+    const yaw = clamp(yawError * engagement, -12 * DEG, 12 * DEG);
+    const pitch = this.dawnMode ? 26 * DEG : clamp(pitchError * engagement, -6 * DEG, 18 * DEG);
+    this.lifeYaw = damp(this.lifeYaw, yaw + attention * glance * this.glanceYaw, 4, dt);
+    this.lifePitch = damp(this.lifePitch, pitch + attention * (glance * 7 * DEG + Math.sin(t * 1.6) * DEG), 4, dt);
+    this.lifeRoll = damp(this.lifeRoll, attention * Math.sin(t * 0.83) * DEG, 3, dt);
 
-    this.lifeYaw = damp(this.lifeYaw, yawTarget + microYaw + this.glanceYaw, HEAD_LIFE.lambda, dt);
-    this.lifePitch = damp(this.lifePitch, pitchTarget + microPitch + this.glancePitch, HEAD_LIFE.lambda, dt);
-    this.lifeRoll = damp(this.lifeRoll, HEAD_LIFE.tilt * k + microRoll, HEAD_LIFE.lambda, dt);
-
-    // 偏移在世界空间里算好，再换算进支点父骨骼的坐标系：
-    // 不依赖任何骨骼的本地轴约定（颈骨父级的轴系和头骨并不一致）。
     const parent = pivot.parent;
     parent.getWorldQuaternion(_lifePQ);
     // ① yaw：绕世界 +Y；② pitch：绕「转开后的右轴」= up × face，正转 = 脸朝下；③ roll：绕脸朝向
-    _lifeC.copy(face).applyAxisAngle(_worldUp, this.lifeYaw).normalize();
-    _lifeX.crossVectors(_worldUp, _lifeC).normalize();
+    _lifeDirection.copy(face).applyAxisAngle(_worldUp, this.lifeYaw).normalize();
+    _lifeX.crossVectors(_worldUp, _lifeDirection).normalize();
     _lifeQ.setFromAxisAngle(_worldUp, this.lifeYaw);
     _lifeQ2.setFromAxisAngle(_lifeX, this.lifePitch);
-    _lifeQ.multiply(_lifeQ2);
-    _lifeQ2.setFromAxisAngle(_lifeC, this.lifeRoll);
-    _lifeQ.multiply(_lifeQ2);
+    _lifeQ.premultiply(_lifeQ2);
+    _lifeQ2.setFromAxisAngle(_lifeDirection, this.lifeRoll);
+    _lifeQ.premultiply(_lifeQ2);
     // 绝对赋值（不是 multiply）：支点没有动画轨道，不会累积
     pivot.quaternion.copy(_lifePQ).invert().multiply(_lifeQ).multiply(_lifePQ);
   }

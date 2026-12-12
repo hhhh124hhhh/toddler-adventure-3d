@@ -289,6 +289,7 @@ function makeAmbWardBuffer(c) {
   let b0 = 0;
   let b1 = 0;
   let b2 = 0;
+  let lp = 0;
   const a = Math.exp((-2 * Math.PI * 260) / c.sampleRate);
   return makeLoopBuffer(c, 6, (t) => {
     const w = Math.random() * 2 - 1;
@@ -296,7 +297,8 @@ function makeAmbWardBuffer(c) {
     b1 = 0.963 * b1 + w * 0.2965164;
     b2 = 0.57 * b2 + w * 1.0526913;
     const pink = (b0 + b1 + b2 + w * 0.1848) * 0.06;
-    const lp = pink * (1 - a) + b2 * a;
+    // The low-pass filter needs its own history, separate from the pink-noise poles.
+    lp = pink * (1 - a) + lp * a;
     const hum = Math.sin(2 * Math.PI * 110 * t) * 0.02;
     return lp + hum;
   });

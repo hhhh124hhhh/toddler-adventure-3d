@@ -770,7 +770,7 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
       dir.normalize();
       // 妈妈站在床头柜外侧的开阔地（镜头一侧）：不会挡在镜头与杯底残片之间，
       // 也能把萌萌整个人放进画面（靠床一侧会被床体挡住下半身）
-      const primary = new THREE.Vector3(1.35, 0, 0.15);
+      const primary = new THREE.Vector3(1.35, 0, 0.45);
       const backup = new THREE.Vector3(1.55, 0, 0.68);
       const toMom = primary.clone().sub(eye);
       const along = toMom.dot(dir);
@@ -778,8 +778,10 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
       const safe = along > 0 && along < len && perp < 0.25 ? backup : primary;
       chars.setMomVisible(true);
       chars.mom.moveTo(safe.x, safe.z);
-      chars.mom.setFacingTarget(new THREE.Vector3(DAWN_CAM.girl.x, 1.0, DAWN_CAM.girl.z));
-      chars.mom.setAction('panic_hug');
+      // 用最终站位计算朝向，避免上一段动作的位置影响结局构图。
+      chars.mom.setFacingTarget(DAWN_CAM.girl, chars.mom.targetPos);
+      chars.mom.turnAway(35);
+      chars.mom.setAction('dawn_hug');
 
       // 萌萌：站在病床靠枕处，转身面向妈妈
       chars.setGirlVisible(true);
@@ -1038,11 +1040,13 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
   const canvas = renderer.domElement;
   let introDown = null;
   canvas.addEventListener('pointerdown', (e) => {
+    if (renderer.xr.isPresenting) return;
     introDown = { x: e.clientX, y: e.clientY };
   });
   canvas.addEventListener('pointerup', (e) => {
     const down = introDown;
     introDown = null;
+    if (renderer.xr.isPresenting) return;
     if (!down || state.phase !== 'intro') return;
     if (Math.hypot(e.clientX - down.x, e.clientY - down.y) < 6) startFromIntro();
   });
@@ -1060,6 +1064,19 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
     onHover,
     onTrigger,
     restart,
+    /** XR actions reuse the original phase/state gates and story callbacks. */
+    xr: {
+      trigger(id, point) {
+        if (point) input.lastHitPoint.copy(point);
+        onTrigger(id);
+      },
+      startFall() {
+        if (state.phase === '08:00' && state.sub === 'idle') startFall();
+      },
+      pressBell() {
+        if (state.phase === '08:00' && state.sub === 'idle') pressBell();
+      },
+    },
     /** 调参用：直接跳时段 / 重演破晓结局 / 单独触发关键交互 */
     debug: {
       enterPhase,
