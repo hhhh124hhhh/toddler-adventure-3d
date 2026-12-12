@@ -1009,11 +1009,13 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
   const canvas = renderer.domElement;
   let introDown = null;
   canvas.addEventListener('pointerdown', (e) => {
+    if (renderer.xr.isPresenting) return;
     introDown = { x: e.clientX, y: e.clientY };
   });
   canvas.addEventListener('pointerup', (e) => {
     const down = introDown;
     introDown = null;
+    if (renderer.xr.isPresenting) return;
     if (!down || state.phase !== 'intro') return;
     if (Math.hypot(e.clientX - down.x, e.clientY - down.y) < 6) startFromIntro();
   });
@@ -1031,8 +1033,12 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
     onHover,
     onTrigger,
     restart,
-    /** XR reuses only the two 08:00 actions, guarded by the original state machine. */
+    /** XR actions reuse the original phase/state gates and story callbacks. */
     xr: {
+      trigger(id, point) {
+        if (point) input.lastHitPoint.copy(point);
+        onTrigger(id);
+      },
       startFall() {
         if (state.phase === '08:00' && state.sub === 'idle') startFall();
       },

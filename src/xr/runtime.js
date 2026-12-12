@@ -4,6 +4,9 @@ import { createGestures } from './gestures.js';
 import { createSeatedRig } from './seatedRig.js';
 import { createNeckVignette } from './vignette.js';
 import { createXRDiagnostics } from './diagnostics.js';
+import { createSceneInteractions } from './interactions.js';
+import { createXRInterface } from './interface.js';
+import * as audio from '../core/audio.js';
 
 export function createXRRuntime({ engine, world, game, input, ui, characters }) {
   const { renderer, camera, playerRig } = engine;
@@ -12,15 +15,19 @@ export function createXRRuntime({ engine, world, game, input, ui, characters }) 
   const rig = createSeatedRig(engine);
   const vignette = createNeckVignette(engine.scene);
   const diagnostics = createXRDiagnostics(camera);
+  const interactions = createSceneInteractions({ scene: engine.scene, camera, world });
+  const storyUI = createXRInterface({ scene: engine.scene, camera, vfx: engine.vfx });
+  const eyePosition = new Vector3();
   const centers = { mug: new Vector3(), bell: new Vector3() };
   const state = {
     supported: 'checking', session: 'idle', space: 'none', viewerPose: false,
-    renderMs: 0, frameMs: 0, error: '',
+    renderMs: 0, frameMs: 0, error: '', phase: game.state.phase, view: 'seated',
   };
   let session = null;
   let referenceSpace = null;
-  let ending = false;
   let savedHands = null;
+  let entryPhase = null;
+  let interactionStage = '';
   let previousTime = null;
   let sources = [];
   let lastViewerPose = null;
@@ -45,7 +52,6 @@ export function createXRRuntime({ engine, world, game, input, ui, characters }) 
   function restore() {
     session = referenceSpace = null;
     sources = [];
-    ending = false;
     state.session = 'ended';
     state.space = 'none';
     state.viewerPose = false;
@@ -53,13 +59,15 @@ export function createXRRuntime({ engine, world, game, input, ui, characters }) 
     lastViewerPose = null;
     trackedHands.reset();
     gestures.reset();
+    interactions.reset();
     vignette.set(0);
-    rig.end();
+    rig.end({ currentStory: true });
+    storyUI.update(false, game.state, null, performance.now());
     input.setXRActive(false);
     // The game owns input.enabled, including the disabled death/acting states.
     if (savedHands) {
-      characters.hands.left.visible = savedHands.left;
-      characters.hands.right.visible = savedHands.right;
+      characters.hands.left.visible = game.state.phase === entryPhase ? savedHands.left : game.state.phase !== '06:00';
+      characters.hands.right.visible = game.state.phase === entryPhase ? savedHands.right : game.state.phase !== '06:00';
       savedHands = null;
     }
     if (!renderer.xr.isPresenting) restoreViewport();
@@ -67,7 +75,6 @@ export function createXRRuntime({ engine, world, game, input, ui, characters }) 
 
   async function enter() {
     if (session || state.session === 'requesting') return false;
-    if (game.state.phase !== '08:00' || game.state.sub !== 'idle') return false;
     if (!navigator.xr || state.supported !== true) {
       diagnostics.showNotice(window.isSecureContext ? '当前浏览器未提供 immersive-vr。' : 'WebXR 需要可信 HTTPS 或设备 localhost。');
       return false;
@@ -76,6 +83,7 @@ export function createXRRuntime({ engine, world, game, input, ui, characters }) 
     state.error = '';
     desktopPixelRatio = renderer.getPixelRatio();
     diagnostics.showNotice('');
+    audio.unlockAudio();
     try {
       // Keep this request directly inside the user gesture, before other awaits.
       session = await navigator.xr.requestSession('immersive-vr', {
@@ -83,6 +91,8 @@ export function createXRRuntime({ engine, world, game, input, ui, characters }) 
       });
       session.addEventListener('end', restore, { once: true });
       rig.begin();
+      entryPhase = game.state.phase;
+      interactionStage = '';
       savedHands = { left: characters.hands.left.visible, right: characters.hands.right.visible };
       input.setXRActive(true);
       characters.setHandsVisible(false);
@@ -103,6 +113,7 @@ export function createXRRuntime({ engine, world, game, input, ui, characters }) 
         rig.recenter();
         lastViewerPose = null;
         gestures.reset();
+        interactions.reset();
         trackedHands.reset();
       });
       state.session = 'presenting';
@@ -120,19 +131,6 @@ export function createXRRuntime({ engine, world, game, input, ui, characters }) 
     }
   }
 
-  async function end() {
-    if (!session || ending) return;
-    ending = true;
-    state.session = 'ending';
-    try {
-      await session.end();
-    } catch (error) {
-      ending = false;
-      state.error = `退出 VR 失败 ${error.name}: ${error.message}`;
-      diagnostics.showNotice(state.error);
-    }
-  }
-
   function propCenter(id, target) {
     const holder = world.props.get(id).holder;
     const model = holder.children.find((child) => child.userData.modelSize);
@@ -144,17 +142,27 @@ export function createXRRuntime({ engine, world, game, input, ui, characters }) 
     state.frameMs = previousTime === null ? 0 : time - previousTime;
     previousTime = time;
     const active = renderer.xr.isPresenting;
-    ui.setVRAvailable(state.supported === true && !active && game.state.phase === '08:00' && game.state.sub === 'idle');
+    ui.setVRAvailable(state.supported === true && !active);
+    state.phase = game.state.phase;
+    state.view = game.state.phase === '06:00' ? 'third-person' : 'seated';
     sources = session ? Array.from(session.inputSources) : [];
+    let selection = null;
     if (active && referenceSpace && frame) {
       try {
         const pose = frame.getViewerPose(referenceSpace);
         state.viewerPose = !!pose;
         if (pose) lastViewerPose = pose;
-        if (lastViewerPose) vignette.set(rig.update(lastViewerPose));
+        if (lastViewerPose) {
+          vignette.set(rig.update(lastViewerPose, {
+            cinematic: game.state.phase === '06:00', aimPoint: game.state.aimPoint,
+            closeup: game.state.fovTarget === 18, dt,
+          }));
+          eyePosition.copy(lastViewerPose.transform.position).applyMatrix4(playerRig.matrixWorld);
+          renderer.xr.updateCamera(camera);
+        }
         // Losing the viewer pose also invalidates joints and all gesture counters.
         const visible = session.visibilityState === 'visible' && !!pose;
-        const hands = trackedHands.update(visible ? frame : null, referenceSpace, sources, playerRig.matrixWorld, dt);
+        const hands = trackedHands.update(visible ? frame : null, referenceSpace, sources, playerRig.matrixWorld, dt, eyePosition);
         characters.setHandsVisible(false);
         propCenter('bear_mug', centers.mug);
         propCenter('call_bell', centers.bell);
@@ -162,13 +170,28 @@ export function createXRRuntime({ engine, world, game, input, ui, characters }) 
         const action = gestures.update(hands, centers.mug, centers.bell, time / 1000, enabled);
         if (action === 'bell') game.xr.pressBell();
         if (action === 'fall') game.xr.startFall();
+        const stage = `${game.state.phase}/${game.state.sub}`;
+        if (interactionStage !== stage) {
+          interactions.reset();
+          interactionStage = stage;
+        }
+        const modal = storyUI.modalAction();
+        const result = interactions.update(hands, game.state, time / 1000, visible,
+          modal === 'replay' ? null : modal, storyUI.targets());
+        selection = result.selected;
+        if (result.action === 'exit') {
+          session.end().catch((error) => { state.error = `退出 VR 失败 ${error.message}`; });
+        } else if (['start', 'retry', 'replay', 'mute'].includes(result.action)) storyUI.activate(result.action);
+        else if (result.action) game.xr.trigger(result.action, result.point);
+        game.onHover(selection);
       } catch (error) {
         trackedHands.reset();
         gestures.reset();
+        interactions.reset();
         state.error = `追踪读取失败 ${error.name}: ${error.message}`;
       }
-      if (game.state.sub === 'dead' || game.state.phase !== '08:00') end();
     }
+    storyUI.update(active, game.state, selection, time);
     diagnostics.update(state, sources, trackedHands.hands, active, time);
   }
 
@@ -176,5 +199,5 @@ export function createXRRuntime({ engine, world, game, input, ui, characters }) 
     state.renderMs = milliseconds;
   }
 
-  return { enter, update, afterRender };
+  return { enter, update, afterRender, beforeUpdate: rig.prepare };
 }

@@ -23,6 +23,7 @@ export function createTrackedHands(scene) {
   const transform = new Object3D();
   const direction = new Vector3();
   const reachOffset = new Vector3();
+  const home = new Vector3(...PLAYER.position);
   const up = new Vector3(0, 1, 0);
 
   function makeHand(side, color) {
@@ -68,7 +69,7 @@ export function createTrackedHands(scene) {
     hand.bones.instanceMatrix.needsUpdate = true;
   }
 
-  function update(frame, referenceSpace, sources, worldMatrix, dt) {
+  function update(frame, referenceSpace, sources, worldMatrix, dt, eyePosition = home) {
     for (const hand of hands) {
       const source = sources.find((item) => item.handedness === hand.side && item.hand);
       const sourceChanged = hand.source !== source;
@@ -88,9 +89,9 @@ export function createTrackedHands(scene) {
       if (tracked) {
         const wrist = hand.joints.get('wrist').position;
         reachOffset.set(
-          (wrist.x - PLAYER.position[0]) * (HORIZONTAL_REACH_GAIN - 1),
+          (wrist.x - eyePosition.x) * (HORIZONTAL_REACH_GAIN - 1),
           0,
-          (wrist.z - PLAYER.position[2]) * (HORIZONTAL_REACH_GAIN - 1),
+          (wrist.z - eyePosition.z) * (HORIZONTAL_REACH_GAIN - 1),
         );
         for (const joint of hand.joints.values()) {
           if (joint.valid) joint.position.add(reachOffset);

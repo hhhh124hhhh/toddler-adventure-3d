@@ -1,8 +1,14 @@
-import { Euler, Quaternion, Vector3 } from 'three';
+import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import { PLAYER } from '../game/storyData.js';
 
 export function createSeatedRig({ camera, playerRig }) {
   const anchor = new Vector3(...PLAYER.position);
+  const scriptPosition = anchor.clone();
+  const scriptRotation = new Quaternion();
+  const viewPosition = anchor.clone();
+  const cinematicRotation = new Quaternion();
+  const lookMatrix = new Matrix4();
+  const closeupPosition = new Vector3();
   const position = new Vector3();
   const orientation = new Quaternion();
   const angles = new Euler(0, 0, 0, 'YXZ');
@@ -12,6 +18,10 @@ export function createSeatedRig({ camera, playerRig }) {
 
   function begin() {
     initialYaw = null;
+    scriptPosition.copy(playerRig.position);
+    scriptRotation.copy(playerRig.quaternion);
+    viewPosition.copy(anchor);
+    cinematicRotation.identity();
     saved = {
       position: playerRig.position.clone(),
       rotation: playerRig.quaternion.clone(),
@@ -22,15 +32,37 @@ export function createSeatedRig({ camera, playerRig }) {
     };
   }
 
-  function update(pose) {
+  // Give the story its own transform back before it advances its camera timeline.
+  function prepare() {
+    if (!saved) return;
+    playerRig.position.copy(scriptPosition);
+    playerRig.quaternion.copy(scriptRotation);
+  }
+
+  function update(pose, { cinematic = false, aimPoint = null, closeup = false, dt = 0 } = {}) {
+    scriptPosition.copy(playerRig.position);
+    scriptRotation.copy(playerRig.quaternion);
     orientation.copy(pose.transform.orientation);
     angles.setFromQuaternion(orientation, 'YXZ');
     if (initialYaw === null) initialYaw = angles.y;
     playerRig.quaternion.setFromAxisAngle(up, -initialYaw);
+    if (cinematic && aimPoint) {
+      closeupPosition.copy(scriptPosition);
+      if (closeup) {
+        closeupPosition.sub(aimPoint).normalize().multiplyScalar(0.42).add(aimPoint);
+      }
+      viewPosition.lerp(closeupPosition, 1 - Math.exp(-5 * Math.min(dt, 0.05)));
+      lookMatrix.lookAt(viewPosition, aimPoint, up);
+      orientation.setFromRotationMatrix(lookMatrix);
+      cinematicRotation.slerp(orientation, 1 - Math.exp(-3.2 * Math.min(dt, 0.05)));
+      playerRig.quaternion.premultiply(cinematicRotation);
+    } else {
+      viewPosition.copy(anchor);
+      cinematicRotation.identity();
+    }
     position.copy(pose.transform.position).applyQuaternion(playerRig.quaternion);
-    // Cancel all tracked translation and scripted falling translation together.
-    // The same matrix maps joint poses into this seated world, with no hand scale.
-    playerRig.position.copy(anchor).sub(position);
+    // Cancel tracked translation while preserving the authored third-person dolly.
+    playerRig.position.copy(viewPosition).sub(position);
     playerRig.updateMatrixWorld(true);
     const yaw = Math.atan2(Math.sin(angles.y - initialYaw), Math.cos(angles.y - initialYaw));
     const pitch = angles.x;
@@ -44,10 +76,10 @@ export function createSeatedRig({ camera, playerRig }) {
     return Math.min(0.88, excess / 35);
   }
 
-  function end() {
+  function end({ currentStory = false } = {}) {
     if (!saved) return;
-    playerRig.position.copy(saved.position);
-    playerRig.quaternion.copy(saved.rotation);
+    playerRig.position.copy(currentStory ? scriptPosition : saved.position);
+    playerRig.quaternion.copy(currentStory ? scriptRotation : saved.rotation);
     camera.position.copy(saved.cameraPosition);
     camera.quaternion.copy(saved.cameraRotation);
     camera.fov = saved.fov;
@@ -57,5 +89,5 @@ export function createSeatedRig({ camera, playerRig }) {
     saved = null;
   }
 
-  return { begin, update, end, recenter: () => { initialYaw = null; } };
+  return { begin, prepare, update, end, recenter: () => { initialYaw = null; } };
 }

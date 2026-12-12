@@ -104,6 +104,7 @@ let lastTime = null;
 engine.renderer.setAnimationLoop((time, frame) => {
   const dt = lastTime === null ? 0 : (time - lastTime) / 1000;
   lastTime = time;
+  xr.beforeUpdate();
   input.update(dt);
   game.update(dt);
   xr.update(dt, frame, time);

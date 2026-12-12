@@ -24,7 +24,7 @@ export function createXRDiagnostics(camera) {
     map: texture, transparent: true, depthTest: false, depthWrite: false, toneMapped: false,
   }));
   panel.name = 'xr-tracking-status';
-  panel.position.set(-0.18, 0.20, -0.85);
+  panel.position.set(-0.43, 0.40, -1.2);
   panel.renderOrder = 1100;
   panel.frustumCulled = false;
   panel.visible = false;
@@ -37,7 +37,7 @@ export function createXRDiagnostics(camera) {
   }
 
   function update(state, sources, hands, active, now) {
-    panel.visible = active;
+    panel.visible = active && (debug || !hands.some((hand) => hand.joints.get('wrist').valid));
     if (now - lastUpdate < 100) return;
     lastUpdate = now;
     const tracked = hands.filter((hand) => hand.joints.get('wrist').valid);
@@ -48,6 +48,7 @@ export function createXRDiagnostics(camera) {
       tracking,
       `navigator.xr ${!!navigator.xr} | secure ${window.isSecureContext}`,
       `immersive-vr ${state.supported} | session ${state.session}`,
+      `phase ${state.phase} | view ${state.view}`,
       `space ${state.space} | viewer pose ${state.viewerPose} | inputs ${sources.length} | reach ${HORIZONTAL_REACH_GAIN}x`,
     ];
     sources.forEach((source, i) => {
@@ -60,7 +61,7 @@ export function createXRDiagnostics(camera) {
     lines.push(`CPU render ${state.renderMs.toFixed(2)} ms | frame ${state.frameMs.toFixed(2)} ms`);
     if (state.error) lines.push(state.error);
     element.textContent = lines.join('\n');
-    const display = debug ? lines : [tracking, `08:00 · 水平伸展 ${HORIZONTAL_REACH_GAIN} 倍`, '食指/中指接近水杯 → 坠床', '拇指与食指在呼叫铃旁捏合 → 安全', '结算时返回页面，可重试后再次进入 VR'];
+    const display = debug ? lines : [tracking, '请放下手柄，让双手进入视野', `水平伸展 ${HORIZONTAL_REACH_GAIN} 倍`];
     context.clearRect(0, 0, 1024, 512);
     context.fillStyle = 'rgba(8,18,30,0.9)';
     context.fillRect(0, 0, 1024, 512);
