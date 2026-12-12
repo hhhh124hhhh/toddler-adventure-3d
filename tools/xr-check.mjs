@@ -4,6 +4,7 @@ import { createGestures } from '../src/xr/gestures.js';
 import { createSeatedRig } from '../src/xr/seatedRig.js';
 import { createTrackedHands } from '../src/xr/hands.js';
 import { createSceneInteractions, sceneTargetIds } from '../src/xr/interactions.js';
+import { createXRLighting } from '../src/xr/lighting.js';
 
 const mug = new Vector3(0.9, 0.775, 0.14);
 const bell = new Vector3(0.8, 0.745, 0.25);
@@ -118,7 +119,8 @@ proxy.userData.noShadow = true;
 rail.add(proxy);
 pickRoot.add(rail);
 pickRoot.updateMatrixWorld(true);
-const interactions = createSceneInteractions({ scene: new Scene(), camera, world: { pickRoot } });
+const interactionScene = new Scene();
+const interactions = createSceneInteractions({ scene: interactionScene, camera, world: { pickRoot } });
 const chooseState = { phase: '10:00', sub: 'idle' };
 const setPinch = (closed, location) => {
   index.position.copy(location);
@@ -130,6 +132,13 @@ setPinch(false, fruit.position);
 interactions.update([hand], chooseState, 10.1, true, null);
 setPinch(true, fruit.position);
 assert.equal(interactions.update([hand], chooseState, 10.2, true, null).action, 'fruit_grape');
+const marker = interactionScene.getObjectByName('xr-selection');
+assert.equal(marker.material.color.getHex(), 0x80e6b0);
+interactions.reset({ preserveFeedback: true });
+interactions.update([], { phase: '10:00', sub: 'acting' }, 10.3, true, null);
+assert.equal(marker.visible, true);
+interactions.update([], { phase: '10:00', sub: 'acting' }, 10.5, true, null);
+assert.equal(marker.visible, false);
 assert.equal(interactions.update([hand], chooseState, 11, true, null).action, null);
 index.valid = false;
 interactions.update([hand], chooseState, 12, true, null);
@@ -175,4 +184,45 @@ rig.update(pose, { cinematic: true, aimPoint: keepsake, dt: 1 / 72 });
 assert.ok(new Vector3().copy(pose.transform.position).applyMatrix4(playerRig.matrixWorld).distanceTo(thirdPerson) < 0.001);
 rig.end({ currentStory: true });
 assert.ok(playerRig.position.distanceTo(thirdPerson) < 0.001);
+
+rig.begin();
+const authoredPush = new Vector3(1.05, 0.95, -0.45);
+for (let i = 0; i < 400; i++) {
+  rig.prepare();
+  playerRig.position.copy(authoredPush);
+  rig.update(pose, { cinematic: true, aimPoint: keepsake, girlPosition: new Vector3(0.78, 0.95, 0.62), dt: 1 / 72 });
+}
+const framedEye = new Vector3().copy(pose.transform.position).applyMatrix4(playerRig.matrixWorld);
+assert.ok(framedEye.distanceTo(new Vector3(1.75, 1.7, 0.9)) < 0.001);
+for (let i = 0; i < 400; i++) {
+  rig.prepare();
+  playerRig.position.copy(authoredPush);
+  rig.update(pose, { cinematic: true, aimPoint: keepsake, closeup: true, dt: 1 / 72 });
+}
+const closeupEye = new Vector3().copy(pose.transform.position).applyMatrix4(playerRig.matrixWorld);
+assert.ok(Math.abs(closeupEye.distanceTo(keepsake) - 0.42) < 0.001);
+rig.end();
+
+const lightScene = new Scene();
+const beamGroup = new Group();
+beamGroup.name = 'vfxBeams';
+const beam = new Mesh();
+beam.material = { uniforms: { uOpacity: { value: 0.5 } } };
+beamGroup.add(beam);
+lightScene.add(beamGroup);
+const renderer = { toneMappingExposure: 1.2 };
+const lighting = createXRLighting({ renderer, scene: lightScene });
+lighting.begin();
+lighting.update('08:00');
+assert.equal(renderer.toneMappingExposure, 1.2 * 0.75);
+assert.equal(beam.material.uniforms.uOpacity.value, 0.5 * 0.45);
+lighting.update('10:00');
+assert.equal(beam.material.uniforms.uOpacity.value, 0.5 * 0.45);
+beam.material.uniforms.uOpacity.value = 0.3;
+lighting.update('17:00');
+assert.equal(renderer.toneMappingExposure, 1.2);
+assert.equal(beam.material.uniforms.uOpacity.value, 0.3 * 0.45);
+lighting.restore();
+assert.equal(beam.material.uniforms.uOpacity.value, 0.3);
+assert.equal(renderer.toneMappingExposure, 1.2);
 console.log('XR checks passed — 08:00 gestures, all-scene selections, modal pinch, rail retraction, pose loss, seated anchor and third-person head rotation.');

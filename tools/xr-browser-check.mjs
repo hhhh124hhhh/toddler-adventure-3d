@@ -366,7 +366,8 @@ try {
       head:engine.camera.getWorldQuaternion(new THREE.Quaternion()).toArray(),
       projection:Array.from(eyes[0].projectionMatrix.elements) };
   });
-  assert.ok(cinematic.eye[0] > 0.8 && cinematic.eye[2] < 0.1);
+  assert.ok(cinematic.eye[0] >= 1.7 && cinematic.eye[1] >= 1.65 && cinematic.eye[2] >= 0.85,
+    `unexpected third-person eye position ${cinematic.eye}`);
   assert.equal(cinematic.girl, true);
   await stereoScreenshot(page, 'simulated-xr-dawn-intact');
   await page.evaluate(() => { mockXR.yaw += 0.35; });
@@ -416,7 +417,9 @@ try {
   await pinchTarget('mug_shards');
   await page.waitForFunction(() => __heart.game.state.fovTarget === 18);
   report.simulatedXR.push('17:00 poison death/retry → poison → smash mug → broken dawn, with XR session retained');
-  await pinchTarget('exit');
+  await placeHand('exit', false);
+  await frames();
+  await placeHand('exit', true);
   await page.waitForFunction(() => !__heart.engine.renderer.xr.isPresenting);
   assert.ok(await page.evaluate(() => __heart.engine.renderer.domElement.width > 0));
   await page.evaluate(() => { mockXR.denyFloor = false; mockXR.sources.length = 0; });
