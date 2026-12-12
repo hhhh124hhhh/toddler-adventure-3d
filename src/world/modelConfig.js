@@ -125,6 +125,16 @@ export const MODEL_CONFIG = {
     doubleSide: true,
     proxy: true,
   },
+  hourglass: {
+    path: '/models/hourglass.glb',
+    // 死亡结局的沙漏：按高度等比缩放，挂在相机下浮在眼前（见 src/world/hourglass.js）
+    fit: 'height',
+    targetHeightM: 0.2,
+    rotationY: 0,
+    offset: [0, 0, 0],
+    groundToY: 'center',
+    doubleSide: true,
+  },
 
   // ---------------------------------------------------------------- 果盘子项
   fruit_watermelon: {
@@ -162,7 +172,7 @@ export const MODEL_CONFIG = {
   mom: {
     path: '/models/mom.glb',
     fit: 'height',
-    targetHeightM: 1.63,
+    targetHeightM: 1.75,
     rotationY: 180, // v2fun 导出默认朝 +Z，转 180° 让妈妈正面朝病床
     offset: [0, 0, 0],
     groundToY: 'base',
@@ -170,7 +180,7 @@ export const MODEL_CONFIG = {
     // 材质美颜清洗参数（characters.js 的 cleanCharacterMaterials 使用）
     material: {
       roughness: 0.88, // 哑光：去掉 AI 生硬油光
-      emissive: 0x3a241b,
+      emissive: 0x3a241b, // 暖肤色提亮：任何角度都不出黑脸
       emissiveIntensity: 0.04,
     },
   },

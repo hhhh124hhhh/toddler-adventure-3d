@@ -8,7 +8,7 @@ import { createVFX } from '../world/vfx.js';
  * XR 会话中 camera 的局部 pose 由 Three.js 写入，坐姿校准由 src/xr/ 管理。
  */
 
-/** 四个时段的灯光预设（toneMappingExposure 恒为 1.0） */
+/** 四个时段的灯光预设（toneMappingExposure 恒为 0.96） */
 const LIGHTING = {
   // 08:00 清晨：保留冷白晨光，但整体压低一档，避免粉/绿墙面贴图过曝发白
   '08:00': {
@@ -67,9 +67,10 @@ export function createEngine(container, { rigPosition = [0, 1.08, 0.45] } = {}) 
   renderer.setSize(container.clientWidth, container.clientHeight);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.0;
+  renderer.toneMappingExposure = 0.96;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
+
   renderer.xr.enabled = true; // 桌面端不报错、不阻塞
   container.appendChild(renderer.domElement);
 
@@ -86,7 +87,7 @@ export function createEngine(container, { rigPosition = [0, 1.08, 0.45] } = {}) 
   const roomEnv = new RoomEnvironment();
   const envRT = pmrem.fromScene(roomEnv, 0.04);
   scene.environment = envRT.texture;
-  scene.environmentIntensity = 0.55;
+  scene.environmentIntensity = 0.28;
   roomEnv.traverse((o) => {
     if (o.isMesh) {
       o.geometry?.dispose?.();
