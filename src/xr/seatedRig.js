@@ -50,7 +50,10 @@ export function createSeatedRig({ camera, playerRig }) {
     if (cinematic && aimPoint) {
       closeupPosition.copy(scriptPosition);
       if (closeup) {
-        closeupPosition.sub(aimPoint).normalize().multiplyScalar(0.42).add(aimPoint);
+        // 特写沿用开阔侧机位，通过朝向构图，避免把头显移进柜子或人物。
+        closeupPosition.x = Math.max(closeupPosition.x, 1.8);
+        closeupPosition.y = Math.max(closeupPosition.y, 1.45);
+        closeupPosition.z = Math.max(closeupPosition.z, 1.1);
       } else {
         // Keep the authored push outside the mother's position in the ward.
         closeupPosition.x = Math.max(closeupPosition.x, 1.75);

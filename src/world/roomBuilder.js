@@ -907,8 +907,9 @@ function swapTrayPlate(placeholder, model, cfg) {
   if (!plate) return false;
   const size = model.userData.modelSize;
   const bottomY = -cfg.size[1] / 2;
-  const surface = surfaceY(model, 0, 0, true); // 必须在挂进场景前量，此时模型坐标 = 自身坐标
-  const fruitY = surface ?? bottomY + size.y * 0.5;
+  // AI 果盘的盘沿高于盘心，水果底面统一留在盘沿上方，避免西瓜切进盘壁。
+  model.updateMatrixWorld(true);
+  const fruitY = new THREE.Box3().setFromObject(model).max.y + 0.002;
   plate.clear();
   plate.add(model);
   const radius = Math.max(size.x, size.z) / 2;
