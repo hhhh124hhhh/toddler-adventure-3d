@@ -3,7 +3,9 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { loadGlb } from './modelSource.js';
 import { modelConfig } from './modelConfig.js';
+import { MODEL_INDEX, hasModelFile } from './modelIndex.gen.js';
 import { analyzeHandGeometry } from './handGeom.js';
+import { attachMomDetails } from './momDetails.js';
 
 /**
  * 角色演出层：陪护妈妈 NPC + 第一人称幼童小胖手。
@@ -18,6 +20,17 @@ import { analyzeHandGeometry } from './handGeom.js';
 
 const DEG = Math.PI / 180;
 const damp = THREE.MathUtils.damp;
+
+// Add a limited neck correction after the captured pose.
+const _lifeCam = new THREE.Vector3();
+const _lifeToCam = new THREE.Vector3();
+const _lifeFace = new THREE.Vector3();
+const _lifeDirection = new THREE.Vector3();
+const _lifeX = new THREE.Vector3();
+const _lifePQ = new THREE.Quaternion();
+const _lifeQ = new THREE.Quaternion();
+const _lifeQ2 = new THREE.Quaternion();
+const _worldUp = new THREE.Vector3(0, 1, 0);
 
 const HAND_FOREARM_M = 0.24; // 幼童前臂基准长度（米）
 const MOM_HEIGHT_M = 1.63; // 妈妈身高基准（米）
@@ -55,11 +68,19 @@ const NIGHTSTAND = { x: 0.94, z: 0.12, halfX: 0.23, halfZ: 0.24, clearance: 0.25
  * 站位取护栏外侧（不穿护栏），道具落在护栏内侧 —— 读作"她从护栏外把东西递进来"。
  */
 const MOM_CARRY_SPOTS = {
-  fruit_tray: { id: 'fruit_tray', x: 0.78, z: -0.45 },
-  pill_spoon: { id: 'pill_spoon', x: 0.8, z: -0.55 },
+  // 站位 x 从 0.78 微调到 0.86：离护栏（x=0.54）更远，伸臂时不容易蹭到栏杆；
+  // 托举点由 MOM_HAND_OFFSET 抬高到 1.06m，彻底高过护栏顶（0.94~0.96m）。
+  fruit_tray: { id: 'fruit_tray', x: 0.86, z: -0.45 },
+  pill_spoon: { id: 'pill_spoon', x: 0.86, z: -0.55 },
 };
 /** 妈妈手边的局部锚点（相对她自己：右前、约胸腰之间、身前 45cm） */
-const MOM_HAND_OFFSET = new THREE.Vector3(0.26, 1.0, -0.45);
+const MOM_HAND_OFFSET = new THREE.Vector3(0.26, 1.06, -0.45);
+
+/**
+ * 托举高度带（世界 Y，单位米）：
+ *   护栏顶 ≈ 0.94~0.96m，拖着的果盘 / 药勺必须落在 1.04~1.08m 才彻底高过护栏。
+ */
+const MOM_CARRY_Y = { min: 1.04, max: 1.08 };
 
 /**
  * 精模朝向约定（全部集中在 modelConfig.js 的 rotationY / rotation 字段里）。
@@ -177,10 +198,15 @@ function cleanCharacterMaterials(root, opts = {}) {
         if (STRIP_AI_NORMAL_MAP) {
           m.normalMap = null;
         } else {
-          m.normalScale = new THREE.Vector2(0.15, 0.15);
+          m.normalScale = new THREE.Vector2(0.12, 0.12);
         }
       }
-      if (m.map) m.map.colorSpace = THREE.SRGBColorSpace;
+      if (m.map) {
+        m.map.colorSpace = THREE.SRGBColorSpace;
+        // 袖子/小腿这类细长 UV 岛在斜视角下会糊成麻线，16x 各向异性能拉回来
+        m.map.anisotropy = 16;
+        m.map.needsUpdate = true;
+      }
       if (m.emissive) {
         m.emissive.setHex(emissive);
         m.emissiveIntensity = emissiveIntensity;
@@ -1010,8 +1036,9 @@ function buildMomPlaceholder() {
  * 妈妈控制器：站位 / 朝向 / 四个标准动作槽 / GLB 骨骼动画自动匹配。
  */
 class MomController {
-  constructor({ world }) {
+  constructor({ world, camera }) {
     this.world = world ?? null;
+    this.camera = camera ?? null; // 只读相机位置算视线方向，绝不改 camera.position
     this.dawnMode = false; // 06:00 破晓：妈妈侧身面向镜头，不能再背对观众
     this.home = new THREE.Vector3(0.92, 0, -0.48);
     this.group = new THREE.Group();
@@ -1023,8 +1050,8 @@ class MomController {
     // 专属「温柔正面补光」：病房主光是 -Z 窗户的大背光，妈妈正脸会被压成黑炭。
     // 这盏灯挂在妈妈节点上（跟着她走），只照亮她的正脸，不投阴影、也不抢主光。
     // 注意：妈妈模型正面朝 -Z（见 setFacingTarget），补光必须放在 -Z 侧。
-    this.faceLight = new THREE.PointLight(0xfff1e0, 0.9, 2.2);
-    this.faceLight.position.set(0, 1.48, -0.55);
+    this.faceLight = new THREE.PointLight(0xfff1e0, 0.18, 2.2);
+    this.faceLight.position.set(0, 1.6, -0.55);
     this.faceLight.castShadow = false;
     this.group.add(this.faceLight);
 
@@ -1035,9 +1062,26 @@ class MomController {
     this.usingGlb = false;
     this.mixer = null;
     this.clips = {};
+    this.actions = {};
     this.current = null;
     this.turnOffset = 0;
     this.nodT = 0;
+
+    this.lifeBones = null; // { head, pivot }：支点插在颈骨上方，不受动画驱动
+    this.lifeT = 0;
+    this.lifeYaw = 0;
+    this.lifePitch = 0;
+    this.lifeRoll = 0;
+    this.glanceT = 1.5;
+    this.glanceSeed = 20261;
+    this.glanceYaw = 0;
+
+
+    // ---- 一主多动：主模型 / 外部动作片段 / 右手骨骼 / 持物状态 ----
+    this.handBone = null;      // 右手骨骼（果盘 / 药勺 / 手机的挂点）
+    this.hasAnim = false;      // 是否真的拿到可播的动画片段
+    this.carryId = null;       // 当前被妈妈端着的道具 id（null = 不端着）
+    this.fade = null;          // 离场淡出状态
 
     // 占位体
     const ph = buildMomPlaceholder();
@@ -1069,8 +1113,8 @@ class MomController {
   }
 
   /** 让妈妈面向某个世界坐标（默认：病床上的玩家） */
-  setFacingTarget(target) {
-    const dir = target.clone().sub(this.group.position);
+  setFacingTarget(target, origin = this.group.position) {
+    const dir = target.clone().sub(origin);
     dir.y = 0;
     if (dir.lengthSq() < 1e-6) return;
     dir.normalize();
@@ -1128,34 +1172,107 @@ class MomController {
     this.group.visible = false;
   }
 
-  /** 切换到标准动作槽 */
+  /**
+   * 切换到标准动作槽。
+   *
+   * 「一主多动」：主模型只加载一次，动作片段按需加载 ——
+   * 只有 scripts/sync-models.mjs 登记进清单的文件才会发请求，零 404。
+   */
   setAction(name) {
     this.action = name;
     this.actionTime = 0;
-    if (this.usingGlb && this.clips[name]) {
+    if (!this.usingGlb || !this.mixer) return;
+    if (this.clips[name]) {
       this.playClip(name);
+      return;
     }
+    // 主模型自带的额外片段（例如 AI 动捕动作）：直接按片段名取，无需再发请求
+    const own = this.primaryAnimations?.find((c) => c && c.name === name);
+    if (own) {
+      this.clips[name] = own;
+      this.playClip(name);
+      return;
+    }
+    this.ensureSlotClip(name);
+  }
+
+  /**
+   * 按需取某个动作槽的 AnimationClip。
+   * 片段来自独立 GLB（与主模型同骨架），取到后直接挂到主模型的 mixer 上。
+   */
+  ensureSlotClip(slot) {
+    if (!this.mixer) return null;
+    if (this.clips[slot]) return this.clips[slot];
+    const hit = MODEL_INDEX.mom?.slots?.[slot];
+    if (!hit || !hit.file) return null;
+    // 片段就在主模型自己身上：直接复用，不必再发一次请求
+    if (hit.file === this.primaryFile) {
+      const clip = this.primaryAnimations?.[hit.clipIndex ?? 0];
+      if (clip) {
+        this.clips[slot] = clip;
+        if (this.action === slot) this.playClip(slot);
+      }
+      return clip ?? null;
+    }
+    if (this.slotLoading?.[slot]) return null;
+    this.slotLoading = this.slotLoading || {};
+    this.slotLoading[slot] = true;
+    gltfLoader.load(
+      '/models/' + hit.file,
+      (gltf) => {
+        const clip = gltf.animations?.[hit.clipIndex ?? 0] ?? gltf.animations?.[0];
+        if (clip) {
+          this.clips[slot] = clip;
+          if (this.action === slot) this.playClip(slot);
+        }
+        this.slotLoading[slot] = false;
+      },
+      undefined,
+      () => {
+        // 取不到就静默降级（不抛错、不刷 warn），维持整体姿态演出
+        this.slotLoading[slot] = false;
+      }
+    );
+    return null;
   }
 
   playClip(name) {
     if (!this.mixer || !this.clips[name]) return;
-    const next = this.clips[name];
+    // clips 里存的是 AnimationClip；播放需要 AnimationAction，这里按需创建并缓存
+    this.actions = this.actions || {};
+    let next = this.actions[name];
+    if (!next) {
+      next = this.mixer.clipAction(this.clips[name]);
+      this.actions[name] = next;
+    }
     if (this.current === next) return;
     next.reset();
     next.setEffectiveTimeScale(name === 'idle_tired' ? 0.65 : 1);
-    next.enabled = true;
+    next.setEffectiveWeight(1).play();
     if (this.current) this.current.crossFadeTo(next, 0.35, false);
-    else next.play();
+
     this.current = next;
   }
 
-  /** GLB 热替换：带骨骼与动画则用 AnimationMixer，否则保持占位体 */
+  /**
+   * GLB 热替换：带骨骼与动画则用 AnimationMixer，否则保持占位体。
+   *
+   * 「一主多动」：
+   *   - 主模型（mom_idle_stand.glb 优先，其次 mom.glb）是唯一渲染网格；
+   *   - 清单里的其它动作 GLB 只取 animations[0] 注入同一个 mixer，随即释放其多余网格；
+   *   - 清单之外的文件绝不发起请求（零 404）。
+   */
   loadGlb() {
     const cfg = modelConfig('mom');
     if (!cfg?.path) return;
+    const primary = MODEL_INDEX.mom?.primary ?? 'mom.glb';
+    if (!hasModelFile(primary)) {
+      console.info('[characters] 未发现妈妈主模型 GLB（' + primary + '），保持程序化占位体');
+      return;
+    }
     loadGlb(
       gltfLoader,
-      cfg.path,
+      '/models/' + primary,
       (gltf) => {
         const root = gltf.scene;
 
@@ -1200,6 +1317,7 @@ class MomController {
         });
         // 材质美颜清洗：AI 妈妈是金属度 1 + 脏贴图，不洗就是「黑脸黑手」
         cleanCharacterMaterials(holder, cfg.material);
+        this.updateDetails = attachMomDetails(root);
 
         this.placeholder.root.visible = false;
         this.group.add(holder);
@@ -1207,14 +1325,35 @@ class MomController {
         this.usingGlb = true;
 
         const animations = gltf.animations || [];
-        if (animations.length) {
+        this.primaryFile = (cfg.path || '').split('/').pop();
+        this.primaryAnimations = animations;
+        // 只有带蒙皮（骨骼）的主模型才接 mixer：没骨骼就整体姿态演出
+        let skinned = false;
+        root.traverse((o) => {
+          if (o.isSkinnedMesh) skinned = true;
+        });
+        if (skinned) {
           this.mixer = new THREE.AnimationMixer(root);
           this.clips = matchSlots(animations);
-          this.setAction(this.action);
+          // 头颈微动支点：插在颈骨（或头骨）与其父骨骼之间。
+          // 支点是单位变换，骨骼的本地值与世界矩阵都不变；它没有动画轨道，
+          // 所以每帧绝对赋值就不会和 mixer 打架。
+          // 头骨本地 +Z = 脸朝向、本地 +Y = 头顶（实测 dot(脸, 相机) = 0.88~0.98）。
+          const head = root.getObjectByName('Head');
+          const anchor = root.getObjectByName('Neck') || head;
+          if (head && anchor?.parent) {
+            const pivot = new THREE.Object3D();
+            pivot.name = 'momHeadLifePivot';
+            anchor.parent.add(pivot);
+            pivot.add(anchor); // 从原父节点移到支点下
+            pivot.updateMatrixWorld(true);
+            this.lifeBones = { head, pivot };
+          }
         } else {
           // 静态精模：没有骨骼动画片段，就用整体姿态演出（倾身 / 呼吸 / 转身 / 扑近）
-          console.info('[characters] mom.glb 无动画片段，改用静态精模的整体姿态演出');
+          console.info('[characters] 妈妈主模型无骨骼，改用静态精模的整体姿态演出');
         }
+        this.setAction(this.action);
       },
       (err) => {
         // 加载失败静默降级到程序化占位体，不在控制台留下告警
@@ -1243,13 +1382,14 @@ class MomController {
     this.actionTime += dt;
     // 「端东西」与破晓姿态接管：必须排在位移计算之前（它们要改 target）
     this.applyCarrySpot();
-    this.applyDawnPose();
     // 位置 / 朝向平滑推进
     dampVec3(this.group.position, this.targetPos, 3.2, dt);
     this.group.rotation.y = damp(this.group.rotation.y, this.targetYaw, 3.4, dt);
 
     if (this.mixer && this.usingGlb) {
       this.mixer.update(dt);
+      this.updateDetails?.(dt, this.action);
+      this.applyHeadLife(dt); // 必须在 mixer 之后：mixer 每帧重写骨骼，叠加不会累积
       return;
     }
     if (this.usingGlb && this.glbHolder) {
@@ -1294,18 +1434,63 @@ class MomController {
   }
 
   /**
-   * 破晓结局：妈妈侧身面向镜头。
-   * 原流程让她面朝萌萌，镜头里只剩后脑和辫子 —— 观众看不到她的脸。
-   * 这里把朝向转 70°，既保留"她在看孩子"的侧身读法，也把脸露给镜头。
+   * 头颈微动：让雕刻死的脸「别像蜡像」。
+   *
+   * 偏移施加在颈骨上方的支点上，绝不改动画骨骼：
+   * three.js 的 PropertyMixer.apply 只在动画累积值与上一帧不同才写回骨骼
+   * （node_modules/three/src/animation/PropertyMixer.js:231-242），
+   * 直接改动画骨骼会让偏移被保留并逐帧累积，头会被拧到背面。
+   * 只读相机位置算视线方向，不碰 camera.position。
    */
-  applyDawnPose() {
-    if (!this.dawnMode) return;
-    if (this.action === 'panic_hug') this.action = 'dawn_hug';
-    this.turnOffset = 62 * DEG; // 从「面向萌萌」再转 62° → 正脸转向镜头（-95 是反方向）
-    this.targetYaw = (this.baseYaw ?? 0) + this.turnOffset;
-    // 站位也挪一下：白瓷小杯停在白色床单前几乎看不见，
-    // 挪到妈妈深色衣服前才认得出来 —— "妈妈把水杯轻轻翻了过来"这句才成立。
-    this.targetPos.set(1.35, 0, 0.45);
+  applyHeadLife(dt) {
+    const b = this.lifeBones;
+    if (!b || !this.camera) return;
+    const { head, pivot } = b;
+    const t = (this.lifeT += dt);
+
+    // 先把支点归零再量脸朝向：否则「被自己转开的角度」会反馈进下一次计算
+    pivot.rotation.set(0, 0, 0);
+    pivot.updateWorldMatrix(true, true);
+    this.camera.getWorldPosition(_lifeCam);
+    const toCam = _lifeToCam.setFromMatrixPosition(head.matrixWorld).sub(_lifeCam).negate().normalize();
+    const face = _lifeFace.set(0, 0, 1).transformDirection(head.matrixWorld);
+
+    // Only feed and idle invite eye contact. Leave authored turns and hugs alone.
+    const feeding = this.action === 'lean_feed';
+    const attention = this.dawnMode ? 0 : feeding ? 0.68 : this.action === 'idle_tired' ? 0.36 : 0;
+    const yawError = Math.atan2(face.z * toCam.x - face.x * toCam.z,
+      face.x * toCam.x + face.z * toCam.z);
+    const pitchError = Math.asin(face.y) - Math.asin(toCam.y);
+    const { clamp, smoothstep } = THREE.MathUtils;
+    const engagement = attention * smoothstep(face.dot(toCam), 0.12, 0.65);
+
+    // Briefly lower attention towards the tray, then return to the child.
+    this.glanceT -= dt;
+    if (this.glanceT <= 0) {
+      this.glanceSeed = (this.glanceSeed * 16807) % 2147483647;
+      const sample = this.glanceSeed / 2147483647;
+      this.glanceT = 3 + sample * 2;
+      this.glanceYaw = (sample - 0.5) * 6 * DEG;
+    }
+    const glance = 1 - smoothstep(this.glanceT, 0.18, 0.85);
+    const yaw = clamp(yawError * engagement, -12 * DEG, 12 * DEG);
+    const pitch = this.dawnMode ? 26 * DEG : clamp(pitchError * engagement, -6 * DEG, 18 * DEG);
+    this.lifeYaw = damp(this.lifeYaw, yaw + attention * glance * this.glanceYaw, 4, dt);
+    this.lifePitch = damp(this.lifePitch, pitch + attention * (glance * 7 * DEG + Math.sin(t * 1.6) * DEG), 4, dt);
+    this.lifeRoll = damp(this.lifeRoll, attention * Math.sin(t * 0.83) * DEG, 3, dt);
+
+    const parent = pivot.parent;
+    parent.getWorldQuaternion(_lifePQ);
+    // ① yaw：绕世界 +Y；② pitch：绕「转开后的右轴」= up × face，正转 = 脸朝下；③ roll：绕脸朝向
+    _lifeDirection.copy(face).applyAxisAngle(_worldUp, this.lifeYaw).normalize();
+    _lifeX.crossVectors(_worldUp, _lifeDirection).normalize();
+    _lifeQ.setFromAxisAngle(_worldUp, this.lifeYaw);
+    _lifeQ2.setFromAxisAngle(_lifeX, this.lifePitch);
+    _lifeQ.premultiply(_lifeQ2);
+    _lifeQ2.setFromAxisAngle(_lifeDirection, this.lifeRoll);
+    _lifeQ.premultiply(_lifeQ2);
+    // 绝对赋值（不是 multiply）：支点没有动画轨道，不会累积
+    pivot.quaternion.copy(_lifePQ).invert().multiply(_lifeQ).multiply(_lifePQ);
   }
 
   /**
@@ -1447,13 +1632,23 @@ class MomController {
   }
 }
 
-/** 动画片段模糊匹配：兼容 Mixamo / Meshy / Tripo 导出命名 */
+/**
+ * 动画槽位关键词（与 scripts/sync-models.mjs 的 SLOT_KEYWORDS 保持一致）：
+ *   idle_tired ← idle / stand / breath / tired
+ *   lean_feed  ← feed / offer / fruit / give
+ *   turn_phone ← phone / call / talk
+ *   panic_hug  ← panic / hug / alarm / surprised
+ * dawn_hug 没有专属片段时自动回退到 idle_tired（破晓用「静静站着看孩子」演）。
+ */
 const SLOT_KEYWORDS = {
-  idle_tired: ['idle', 'breath', 'stand', 'wait', 'tired', 'breathe'],
-  lean_feed: ['feed', 'reach', 'hand', 'give', 'offer', 'lean', 'pick'],
-  turn_phone: ['phone', 'call', 'talk', 'speak', 'answer'],
-  panic_hug: ['panic', 'terrified', 'kneel', 'hug', 'care', 'rush', 'alarm'],
+  idle_tired: ['idle', 'stand', 'breath', 'tired'],
+  lean_feed: ['feed', 'offer', 'fruit', 'give'],
+  turn_phone: ['phone', 'call', 'talk'],
+  panic_hug: ['panic', 'hug', 'alarm', 'surprised'],
 };
+
+/** 槽位回退链：破晓没有专属动作时用待机演 */
+const SLOT_FALLBACK = { dawn_hug: 'idle_tired' };
 
 function matchSlots(animations) {
   const out = {};
@@ -1469,7 +1664,79 @@ function matchSlots(animations) {
       }
     }
   }
+  // 回退链（dawn_hug → idle_tired）
+  for (const [slot, fallback] of Object.entries(SLOT_FALLBACK)) {
+    if (!out[slot] && out[fallback]) out[slot] = out[fallback];
+  }
   return out;
+}
+
+/**
+ * 找右手骨骼：果盘 / 药勺 / 手机的挂点都靠它。
+ * 兼容 RightHand / Hand_R / mixamorigRightHand 等常见导出命名。
+ */
+function findHandBone(root) {
+  let found = null;
+  root?.traverse?.((o) => {
+    if (found || !o.isBone) return;
+    const n = (o.name || '').toLowerCase();
+    if (/right.?hand|hand_?r$|rhand/.test(n)) found = o;
+  });
+  return found;
+}
+
+/** 骨架里是否存在同名节点（跨文件动画片段靠节点名绑定，名字对不上就整段丢弃） */
+function hasNodeNamed(root, name) {
+  if (!root || !name) return false;
+  let hit = false;
+  root.traverse((o) => {
+    if (!hit && o.name === name) hit = true;
+  });
+  return hit;
+}
+
+/** 只保留能绑到主模型骨架上的轨道，避免 three 报「找不到节点」的告警 */
+function filterClipToNodes(clip, root) {
+  if (!clip) return null;
+  if (!root) return clip;
+  const tracks = clip.tracks.filter((t) => hasNodeNamed(root, t.name.split('.')[0]));
+  if (!tracks.length) return null;
+  if (tracks.length === clip.tracks.length) return clip;
+  return new THREE.AnimationClip(clip.name, clip.duration, tracks);
+}
+
+/** 外部动作 GLB 的网格用完即弃：主模型才是唯一渲染网格 */
+function disposeGltfScene(scene) {
+  scene?.traverse?.((o) => {
+    if (!o.isMesh) return;
+    o.geometry?.dispose?.();
+    const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+    mats.forEach((m) => m?.dispose?.());
+  });
+}
+
+/**
+ * 极简迷你手机（暗灰机身 + 微亮小屏）：
+ *   turn_phone 期间挂到右手骨骼（无骨骼时兜底贴右耳），离开该动作立即隐藏。
+ *   它是妈妈的随身小物，不进 pickRoot —— 永远抢不到玩家的点击。
+ */
+function buildPhoneProp() {
+  const group = new THREE.Group();
+  group.name = 'phoneProp';
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(0.068, 0.135, 0.009),
+    mat(0x2b2f36, 0.5, 0.35)
+  );
+  body.castShadow = true;
+  group.add(body);
+  const screen = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.056, 0.112),
+    new THREE.MeshBasicMaterial({ color: 0x9fd4ff, toneMapped: false })
+  );
+  screen.position.z = 0.0055;
+  screen.name = 'phoneScreen';
+  group.add(screen);
+  return group;
 }
 
 
@@ -1613,7 +1880,7 @@ class GirlController {
 export function createCharacters({ scene, playerRig, world, camera }) {
   const anchor = world?.characterAnchor ?? null;
   const hands = new PlayerHandsController({ playerRig, camera, world });
-  const mom = new MomController({ world });
+  const mom = new MomController({ world, camera });
   const girl = new GirlController({ world });
 
   function update(dt) {

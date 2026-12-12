@@ -87,52 +87,74 @@ export function createXRInterface({ scene, camera, vfx }) {
     });
   }
 
-  function draw(panel, lines) {
-    const key = JSON.stringify(lines);
+  function draw(panel, lines, focused = false) {
+    const key = JSON.stringify([lines, focused]);
     if (key === panel.key) return;
     panel.key = key;
     const { context, canvas } = panel;
     context.clearRect(0, 0, canvas.width, canvas.height);
-    context.fillStyle = 'rgba(10,20,30,0.86)';
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    let y = canvas.height === 256 ? 150 : 66;
+    const button = canvas.height === 256;
+    const rows = [];
+    let height = 0;
     for (const [content, size, color] of lines) {
       if (!content) continue;
-      context.font = `${size}px sans-serif`;
-      context.fillStyle = color;
+      context.font = `500 ${size}px sans-serif`;
       let line = '';
       for (const character of content) {
         if (character === '\n' || context.measureText(line + character).width > canvas.width - 96) {
-          context.fillText(line, 48, y);
-          y += size * 1.35;
+          rows.push({ line, size, color, offset: height });
+          height += size * 1.32;
           line = character === '\n' ? '' : character;
         } else line += character;
       }
-      context.fillText(line, 48, y);
-      y += size * 1.55;
+      rows.push({ line, size, color, offset: height });
+      height += size * 1.5;
+    }
+    // Keep empty HUD pixels transparent so the child can see the tray and hands.
+    const h = button ? canvas.height : Math.min(canvas.height, height + 70);
+    const top = panel === hud ? canvas.height - h - 32 : (canvas.height - h) / 2;
+    context.fillStyle = focused ? '#98ecd4' : 'rgba(14,39,46,.91)';
+    context.beginPath();
+    context.roundRect(0, top, canvas.width, h, button ? 128 : 50);
+    context.fill();
+    context.textAlign = 'center';
+    context.textBaseline = 'middle';
+    const scale = button ? 1 : Math.min(1, (h - 60) / Math.max(height, 1));
+    for (const { line, size, color, offset } of rows) {
+      context.fillStyle = focused ? '#123942' : color;
+      context.font = `500 ${size * scale}px sans-serif`;
+      const y = button ? h / 2 : top + 35 + (offset + size * .7) * scale;
+      context.fillText(line, canvas.width / 2, y);
     }
     panel.texture.needsUpdate = true;
   }
 
-  function update(active, state, selection, time) {
+  function update(active, state, selection, time, focusedControl) {
     overlay.visible = active;
     vfx.overlay.visible = !active;
     blackout.visible = active && !role('blackout').hidden;
     const hasModal = !role('intro').hidden || !role('death').hidden || !role('ending').hidden;
     hud.mesh.visible = active && !hasModal;
-    modal.mesh.visible = active && hasModal;
     const ending = !role('ending').hidden;
-    modal.mesh.position.y = ending ? -0.40 : 0;
+    modal.mesh.visible = active && hasModal && !(ending && state.fovTarget === 18);
+    modal.mesh.position.y = ending ? -0.49 : 0;
     controls.forEach((control) => {
       control.panel.mesh.visible = active && (control.action !== 'replay' || modalAction() === 'replay');
     });
-    if (!active || time - lastUpdate < 100) return;
-    lastUpdate = time;
+    if (!active) return;
     controls.forEach((control) => {
       const label = control.action === 'mute' ? role('mute').getAttribute('aria-label')
         : control.action === 'exit' ? '退出 VR' : '重玩';
-      draw(control.panel, [[label, 78, '#bcebd7']]);
+      const focused = control.action === focusedControl;
+      control.panel.mesh.scale.setScalar(focused ? 1.08 : 1);
+      if (control.focused !== focused || control.label !== label) {
+        control.focused = focused;
+        control.label = label;
+        draw(control.panel, [[label, 92, '#dcfff4']], focused);
+      }
     });
+    if (time - lastUpdate < 80) return;
+    lastUpdate = time;
     const instruction = state.sub === 'choke'
       ? '伸手触碰护栏后收回，重复 5 次；也可看向护栏反复张手捏合'
       : HELP[state.phase];
@@ -143,7 +165,7 @@ export function createXRInterface({ scene, camera, vfx }) {
       [text('echo'), 34, '#d1c5b6'],
       [prompt, 43, '#ffdf9e'],
       [text('float'), 44, '#ffca9e'],
-      [selection ? `当前目标 · ${LABELS[selection]?.label ?? selection}` : instruction, 34, '#bcebd7'],
+      [focusedControl ? '捏合确认' : selection ? `${LABELS[selection]?.label ?? selection} · 捏合确认` : instruction, 43, '#bcebd7'],
     ]);
     if (!hasModal) return;
     const action = modalAction();
@@ -156,12 +178,16 @@ export function createXRInterface({ scene, camera, vfx }) {
         [role('death').querySelector('.panel__text').textContent, 44, '#ffffff'],
         [text('nag'), 40, '#dce9f2'], [text('retry'), 44, '#bcebd7']];
     } else {
-      lines = [1, 2, 3].map((index) => [text(`line${index}`), 40, index === 3 ? '#ffdf9e' : '#ffffff']);
-      if (action) lines.push([text('badges'), 30, '#dce9f2']);
+      lines = [1, 2, 3].map((index) => [text(`line${index}`), index === 1 ? 52 : 43, index === 3 ? '#ffdf9e' : '#ffffff']);
+      if (action) {
+        const results = Array.from(role('badges').children, badge =>
+          Array.from(badge.childNodes, node => node.textContent).join(' '));
+        lines.push([results.join('     ·     '), 38, '#bcebd7']);
+      }
     }
     if (action) lines.push([action === 'replay'
       ? '看向信物捏合端详 · 在「重玩」按钮旁捏合重玩'
-      : '张开手，再捏合拇指与食指确认', 34, '#a6d7ff']);
+      : '张开手，再捏合拇指与食指确认', 40, '#a6d7ff']);
     draw(modal, lines);
   }
 

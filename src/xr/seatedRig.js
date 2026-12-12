@@ -59,7 +59,7 @@ export function createSeatedRig({ camera, playerRig }) {
       }
       viewPosition.lerp(closeupPosition, 1 - Math.exp(-5 * Math.min(dt, 0.05)));
       framingTarget.copy(aimPoint);
-      if (!closeup && girlPosition) framingTarget.lerp(girlPosition, 0.35);
+      if (!closeup && girlPosition) framingTarget.lerp(girlPosition, 0.62);
       lookMatrix.lookAt(viewPosition, framingTarget, up);
       orientation.setFromRotationMatrix(lookMatrix);
       cinematicRotation.slerp(orientation, 1 - Math.exp(-3.2 * Math.min(dt, 0.05)));

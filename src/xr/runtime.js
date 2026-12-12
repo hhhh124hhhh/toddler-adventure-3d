@@ -153,6 +153,7 @@ export function createXRRuntime({ engine, world, game, input, ui, characters }) 
     if (active) lighting.update(game.state.phase);
     sources = session ? Array.from(session.inputSources) : [];
     let selection = null;
+    let focusedControl = null;
     if (active && referenceSpace && frame) {
       try {
         const pose = frame.getViewerPose(referenceSpace);
@@ -187,6 +188,7 @@ export function createXRRuntime({ engine, world, game, input, ui, characters }) 
         const result = interactions.update(hands, game.state, time / 1000, visible,
           modal === 'replay' ? null : modal, storyUI.targets());
         selection = result.selected;
+        focusedControl = result.focusedControl;
         if (result.action === 'exit') {
           session.end().catch((error) => { state.error = `退出 VR 失败 ${error.message}`; });
         } else if (['start', 'retry', 'replay', 'mute'].includes(result.action)) storyUI.activate(result.action);
@@ -199,7 +201,7 @@ export function createXRRuntime({ engine, world, game, input, ui, characters }) 
         state.error = `追踪读取失败 ${error.name}: ${error.message}`;
       }
     }
-    storyUI.update(active, game.state, selection, time);
+    storyUI.update(active, game.state, selection, time, focusedControl);
     diagnostics.update(state, sources, trackedHands.hands, active, time);
   }
 

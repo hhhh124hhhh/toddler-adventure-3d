@@ -1,4 +1,4 @@
-import { Box3, Mesh, MeshBasicMaterial, Raycaster, SphereGeometry, Vector3 } from 'three';
+import { Box3, Mesh, MeshBasicMaterial, Raycaster, RingGeometry, Vector3 } from 'three';
 
 export function sceneTargetIds(state) {
   if (state.sub === 'dead' || state.phase === 'intro') return [];
@@ -34,8 +34,8 @@ export function createSceneInteractions({ scene, camera, world }) {
   let lastAction = -Infinity;
   let feedbackUntil = -Infinity;
   const feedbackPoint = new Vector3();
-  const marker = new Mesh(new SphereGeometry(0.009, 12, 8), new MeshBasicMaterial({
-    color: 0xffe3a8, depthTest: false, depthWrite: false, toneMapped: false,
+  const marker = new Mesh(new RingGeometry(0.009, 0.012, 32), new MeshBasicMaterial({
+    color: 0xffe3a8, transparent: true, depthTest: false, depthWrite: false, toneMapped: false,
   }));
   marker.name = 'xr-selection';
   marker.renderOrder = 1001;
@@ -91,6 +91,8 @@ export function createSceneInteractions({ scene, camera, world }) {
     const gaze = gazeTarget(ids);
     let selected = gaze;
     let action = null;
+    let focusedControl = null;
+    let proximity = false;
     for (const hand of hands) {
       const thumb = hand.joints.get('thumb-tip');
       const index = hand.joints.get('index-finger-tip');
@@ -104,18 +106,22 @@ export function createSceneInteractions({ scene, camera, world }) {
       const pinched = distance < (previous ? 0.028 : 0.02);
       latches.set(hand.source, pinched);
       midpoint.copy(thumb.position).add(index.position).multiplyScalar(0.5);
-      const near = nearTarget(ids, midpoint);
-      if (near) selected = near;
+      const control = controls.find((item) => midpoint.distanceTo(item.position) < item.radius);
+      if (control) focusedControl = control.action;
+      const near = control ? null : nearTarget(ids, midpoint);
+      if (near) {
+        selected = near;
+        proximity = true;
+      }
       if (enabled && pinched && !previous && time - lastAction >= 0.3) {
-        const control = controls.find((item) => midpoint.distanceTo(item.position) < item.radius);
-        if (control) action = { id: control.action };
-        else if (modal) action = { id: modal };
+        if (control) action = { id: control.action, point: control.position };
+        else if (modal) action = { id: modal, point: midpoint.clone() };
         else if (near ?? gaze) action = near ?? gaze;
       }
       // A new approach to the rail counts once. Retract before the next strike.
       const rail = ids.includes('bedrail') ? nearTarget(['bedrail'], index.position) : null;
       const touching = railContacts.get(hand.source) ?? false;
-      if (rail && !touching && time - lastAction >= 0.22 && enabled) action = rail;
+      if (!control && !action && rail && !touching && time - lastAction >= 0.22 && enabled) action = rail;
       railContacts.set(hand.source, !!rail);
     }
     for (const source of latches.keys()) {
@@ -124,10 +130,12 @@ export function createSceneInteractions({ scene, camera, world }) {
         railContacts.delete(source);
       }
     }
+    if (focusedControl) selected = null;
     marker.visible = !!selected;
+    marker.material.opacity = 1;
     if (selected) {
       marker.position.copy(selected.point);
-      marker.material.color.setHex(0xffe3a8);
+      marker.material.color.setHex(proximity ? 0x84efe1 : 0xffe3a8);
       marker.scale.setScalar(1);
     }
     if (action) {
@@ -140,12 +148,12 @@ export function createSceneInteractions({ scene, camera, world }) {
       marker.visible = true;
       marker.position.copy(feedbackPoint);
       marker.material.color.setHex(0x80e6b0);
-      marker.scale.setScalar(1.6);
+      const remaining = (feedbackUntil - time) / 0.25;
+      marker.scale.setScalar(2 - remaining);
+      marker.material.opacity = remaining;
     }
-    if (action) {
-      return { action: action.id, point, selected: selected?.id ?? null };
-    }
-    return { action: null, selected: selected?.id ?? null };
+    if (marker.visible) camera.getWorldQuaternion(marker.quaternion);
+    return { action: action?.id ?? null, point, selected: selected?.id ?? null, focusedControl };
   }
 
   return { update, reset };
