@@ -19,7 +19,7 @@ const BONES = CHAINS.flatMap((chain) => chain.slice(1).map((name, i) => [chain[i
 
 export function createTrackedHands(scene) {
   const sphere = new SphereGeometry(1, 8, 6);
-  const capsule = new CapsuleGeometry(0.005, 0.02, 3, 6);
+  const capsule = new CapsuleGeometry(0.0035, 0.02, 3, 6);
   const transform = new Object3D();
   const direction = new Vector3();
   const reachOffset = new Vector3();
@@ -49,7 +49,7 @@ export function createTrackedHands(scene) {
       const joint = hand.joints.get(name);
       transform.position.copy(joint.position);
       transform.quaternion.identity();
-      transform.scale.setScalar(joint.valid ? joint.radius : 0);
+      transform.scale.setScalar(joint.valid ? joint.radius * 0.65 : 0);
       transform.updateMatrix();
       hand.balls.setMatrixAt(i, transform.matrix);
     });
@@ -60,7 +60,7 @@ export function createTrackedHands(scene) {
       const length = direction.length();
       transform.position.copy(a.position).add(b.position).multiplyScalar(0.5);
       transform.quaternion.setFromUnitVectors(up, direction.normalize());
-      transform.scale.set(1, length / 0.03, 1);
+      transform.scale.set(1, length / 0.027, 1);
       if (!a.valid || !b.valid || length < 0.001) transform.scale.setScalar(0);
       transform.updateMatrix();
       hand.bones.setMatrixAt(i, transform.matrix);

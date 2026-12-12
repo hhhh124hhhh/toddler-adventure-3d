@@ -6,6 +6,7 @@ import { createNeckVignette } from './vignette.js';
 import { createXRDiagnostics } from './diagnostics.js';
 import { createSceneInteractions } from './interactions.js';
 import { createXRInterface } from './interface.js';
+import { createXRLighting } from './lighting.js';
 import * as audio from '../core/audio.js';
 
 export function createXRRuntime({ engine, world, game, input, ui, characters }) {
@@ -17,7 +18,9 @@ export function createXRRuntime({ engine, world, game, input, ui, characters }) 
   const diagnostics = createXRDiagnostics(camera);
   const interactions = createSceneInteractions({ scene: engine.scene, camera, world });
   const storyUI = createXRInterface({ scene: engine.scene, camera, vfx: engine.vfx });
+  const lighting = createXRLighting(engine);
   const eyePosition = new Vector3();
+  const girlPosition = new Vector3();
   const centers = { mug: new Vector3(), bell: new Vector3() };
   const state = {
     supported: 'checking', session: 'idle', space: 'none', viewerPose: false,
@@ -62,6 +65,7 @@ export function createXRRuntime({ engine, world, game, input, ui, characters }) 
     interactions.reset();
     vignette.set(0);
     rig.end({ currentStory: true });
+    lighting.restore();
     storyUI.update(false, game.state, null, performance.now());
     input.setXRActive(false);
     // The game owns input.enabled, including the disabled death/acting states.
@@ -91,6 +95,7 @@ export function createXRRuntime({ engine, world, game, input, ui, characters }) 
       });
       session.addEventListener('end', restore, { once: true });
       rig.begin();
+      lighting.begin();
       entryPhase = game.state.phase;
       interactionStage = '';
       savedHands = { left: characters.hands.left.visible, right: characters.hands.right.visible };
@@ -145,6 +150,7 @@ export function createXRRuntime({ engine, world, game, input, ui, characters }) 
     ui.setVRAvailable(state.supported === true && !active);
     state.phase = game.state.phase;
     state.view = game.state.phase === '06:00' ? 'third-person' : 'seated';
+    if (active) lighting.update(game.state.phase);
     sources = session ? Array.from(session.inputSources) : [];
     let selection = null;
     if (active && referenceSpace && frame) {
@@ -153,9 +159,11 @@ export function createXRRuntime({ engine, world, game, input, ui, characters }) 
         state.viewerPose = !!pose;
         if (pose) lastViewerPose = pose;
         if (lastViewerPose) {
+          characters.girl.group.getWorldPosition(girlPosition);
+          girlPosition.y += 0.95;
           vignette.set(rig.update(lastViewerPose, {
             cinematic: game.state.phase === '06:00', aimPoint: game.state.aimPoint,
-            closeup: game.state.fovTarget === 18, dt,
+            girlPosition, closeup: game.state.fovTarget === 18, dt,
           }));
           eyePosition.copy(lastViewerPose.transform.position).applyMatrix4(playerRig.matrixWorld);
           renderer.xr.updateCamera(camera);
@@ -172,7 +180,7 @@ export function createXRRuntime({ engine, world, game, input, ui, characters }) 
         if (action === 'fall') game.xr.startFall();
         const stage = `${game.state.phase}/${game.state.sub}`;
         if (interactionStage !== stage) {
-          interactions.reset();
+          interactions.reset({ preserveFeedback: true });
           interactionStage = stage;
         }
         const modal = storyUI.modalAction();

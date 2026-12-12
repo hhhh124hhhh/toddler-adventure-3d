@@ -9,6 +9,7 @@ export function createSeatedRig({ camera, playerRig }) {
   const cinematicRotation = new Quaternion();
   const lookMatrix = new Matrix4();
   const closeupPosition = new Vector3();
+  const framingTarget = new Vector3();
   const position = new Vector3();
   const orientation = new Quaternion();
   const angles = new Euler(0, 0, 0, 'YXZ');
@@ -39,7 +40,7 @@ export function createSeatedRig({ camera, playerRig }) {
     playerRig.quaternion.copy(scriptRotation);
   }
 
-  function update(pose, { cinematic = false, aimPoint = null, closeup = false, dt = 0 } = {}) {
+  function update(pose, { cinematic = false, aimPoint = null, girlPosition = null, closeup = false, dt = 0 } = {}) {
     scriptPosition.copy(playerRig.position);
     scriptRotation.copy(playerRig.quaternion);
     orientation.copy(pose.transform.orientation);
@@ -50,9 +51,16 @@ export function createSeatedRig({ camera, playerRig }) {
       closeupPosition.copy(scriptPosition);
       if (closeup) {
         closeupPosition.sub(aimPoint).normalize().multiplyScalar(0.42).add(aimPoint);
+      } else {
+        // Keep the authored push outside the mother's position in the ward.
+        closeupPosition.x = Math.max(closeupPosition.x, 1.75);
+        closeupPosition.y = Math.max(closeupPosition.y, 1.7);
+        closeupPosition.z = Math.max(closeupPosition.z, 0.9);
       }
       viewPosition.lerp(closeupPosition, 1 - Math.exp(-5 * Math.min(dt, 0.05)));
-      lookMatrix.lookAt(viewPosition, aimPoint, up);
+      framingTarget.copy(aimPoint);
+      if (!closeup && girlPosition) framingTarget.lerp(girlPosition, 0.35);
+      lookMatrix.lookAt(viewPosition, framingTarget, up);
       orientation.setFromRotationMatrix(lookMatrix);
       cinematicRotation.slerp(orientation, 1 - Math.exp(-3.2 * Math.min(dt, 0.05)));
       playerRig.quaternion.premultiply(cinematicRotation);

@@ -32,6 +32,8 @@ export function createSceneInteractions({ scene, camera, world }) {
   const latches = new Map();
   const railContacts = new Map();
   let lastAction = -Infinity;
+  let feedbackUntil = -Infinity;
+  const feedbackPoint = new Vector3();
   const marker = new Mesh(new SphereGeometry(0.009, 12, 8), new MeshBasicMaterial({
     color: 0xffe3a8, depthTest: false, depthWrite: false, toneMapped: false,
   }));
@@ -76,10 +78,11 @@ export function createSceneInteractions({ scene, camera, world }) {
     return nearest;
   }
 
-  function reset() {
+  function reset({ preserveFeedback = false } = {}) {
     latches.clear();
     railContacts.clear();
     lastAction = -Infinity;
+    if (!preserveFeedback) feedbackUntil = -Infinity;
     marker.visible = false;
   }
 
@@ -122,10 +125,24 @@ export function createSceneInteractions({ scene, camera, world }) {
       }
     }
     marker.visible = !!selected;
-    if (selected) marker.position.copy(selected.point);
+    if (selected) {
+      marker.position.copy(selected.point);
+      marker.material.color.setHex(0xffe3a8);
+      marker.scale.setScalar(1);
+    }
     if (action) {
       lastAction = time;
       point.copy(action.point ?? midpoint);
+      feedbackPoint.copy(point);
+      feedbackUntil = time + 0.25;
+    }
+    if (time < feedbackUntil) {
+      marker.visible = true;
+      marker.position.copy(feedbackPoint);
+      marker.material.color.setHex(0x80e6b0);
+      marker.scale.setScalar(1.6);
+    }
+    if (action) {
       return { action: action.id, point, selected: selected?.id ?? null };
     }
     return { action: null, selected: selected?.id ?? null };
