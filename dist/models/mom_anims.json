@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-13T01:14:30.765Z",
+  "generatedAt": "2026-12-13T02:03:06.414Z",
   "generator": "scripts/sync-models.mjs",
   "expected": [
     "mom_idle_stand.glb",
