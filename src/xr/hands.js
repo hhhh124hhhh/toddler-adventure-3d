@@ -4,6 +4,7 @@ import {
 } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { PLAYER } from '../game/storyData.js';
+import { assetUrl } from '../core/basePath.js';
 
 // Seated reach assistance. Translate each whole hand to preserve pinch distances.
 export const HORIZONTAL_REACH_GAIN = 1.5;
@@ -71,7 +72,7 @@ export function createTrackedHands(scene) {
   const hands = [makeHand('left', 0x8fd5ff), makeHand('right', 0xffcca0)];
 
   for (const hand of hands) {
-    loader.load(`/models/xr_hand_${hand.side}.glb`, (gltf) => {
+    loader.load(assetUrl(`/models/xr_hand_${hand.side}.glb`), (gltf) => {
       hand.model = gltf.scene;
       hand.model.visible = false;
       hand.model.traverse((object) => {
