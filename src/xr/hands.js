@@ -1,5 +1,5 @@
 import {
-  CapsuleGeometry, Group, InstancedMesh, MeshBasicMaterial, Object3D,
+  CapsuleGeometry, Group, InstancedMesh, MeshBasicMaterial, MeshStandardMaterial, Object3D,
   SphereGeometry, Vector3, Quaternion,
 } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -31,7 +31,10 @@ export function createTrackedHands(scene) {
   const localPosition = new Vector3();
   const parentRotation = new Quaternion();
   const jointRotation = new Quaternion();
-  const modelCorrection = new Quaternion().setFromAxisAngle(up, Math.PI);
+  // 旧自定义手模需要绕 Y 轴转 180°；WebXR 官方 generic-hand 直接使用 joint quaternion。
+  const legacyModelCorrection = new Quaternion().setFromAxisAngle(up, Math.PI);
+  const officialModelCorrection = new Quaternion();
+  const officialBoneMapping = new Map(NAMES.map((name) => [name, name]));
   const loader = new GLTFLoader();
 
   const boneNames = (side) => {
@@ -65,6 +68,7 @@ export function createTrackedHands(scene) {
     return {
       side, source: null, group, material, balls, bones, opacity: 0, validCount: 0,
       model: null, modelMaterial: null, modelBones: new Map(), boneMapping: boneNames(side),
+      modelCorrection: legacyModelCorrection,
       joints: new Map(NAMES.map((name) => [name, { position: new Vector3(), quaternion: new Quaternion(), radius: 0.007, valid: false }])),
     };
   }
@@ -78,14 +82,20 @@ export function createTrackedHands(scene) {
       hand.model.traverse((object) => {
         if (object.isMesh) {
           object.frustumCulled = false;
-          object.material = new MeshBasicMaterial({
-            color: 0x65cdbb, transparent: true, opacity: 0.58,
-            depthWrite: false, depthTest: true, toneMapped: false,
+          object.material = new MeshStandardMaterial({
+            color: 0xf7d3c1, roughness: 0.88, metalness: 0,
+            emissive: 0x4a3228, emissiveIntensity: 0.22,
+            transparent: true, opacity: 0, depthWrite: true, depthTest: true,
           });
           hand.modelMaterial = object.material;
         }
         if (object.isBone) hand.modelBones.set(object.name, object);
       });
+      // 官方 generic-hand 的骨骼名与 WebXR joint 名完全一致（无 left_/right_ 前缀）。
+      if (hand.modelBones.has('wrist') && hand.modelBones.has('thumb-metacarpal')) {
+        hand.boneMapping = officialBoneMapping;
+        hand.modelCorrection = officialModelCorrection;
+      }
       hand.group.add(hand.model);
       hand.balls.visible = hand.bones.visible = false;
     }, undefined, () => {
@@ -134,7 +144,7 @@ export function createTrackedHands(scene) {
       bone.parent.worldToLocal(localPosition);
       bone.position.copy(localPosition);
       bone.parent.getWorldQuaternion(parentRotation).invert();
-      jointRotation.copy(joint.quaternion).multiply(modelCorrection);
+      jointRotation.copy(joint.quaternion).multiply(hand.modelCorrection);
       bone.quaternion.copy(parentRotation).multiply(jointRotation);
     }
   }
@@ -179,7 +189,7 @@ export function createTrackedHands(scene) {
       hand.opacity += Math.max(-step, Math.min(step, target - hand.opacity));
       hand.material.opacity = hand.opacity;
       hand.group.visible = hand.opacity > 0.001;
-      if (hand.modelMaterial) hand.modelMaterial.opacity = hand.opacity * 0.58;
+      if (hand.modelMaterial) hand.modelMaterial.opacity = hand.opacity;
       if (hand.model) hand.model.visible = hand.opacity > 0.001;
       if (tracked) {
         if (hand.model) updateModel(hand);

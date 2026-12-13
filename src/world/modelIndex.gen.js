@@ -145,6 +145,18 @@ export const MODEL_INDEX = {
       "animations": [],
       "hasSkin": false,
       "boneNames": []
+    },
+    "xr_hand_left.glb": {
+      "bytes": 94572,
+      "animations": [],
+      "hasSkin": true,
+      "boneNames": []
+    },
+    "xr_hand_right.glb": {
+      "bytes": 94004,
+      "animations": [],
+      "hasSkin": true,
+      "boneNames": []
     }
   },
   "mom": {

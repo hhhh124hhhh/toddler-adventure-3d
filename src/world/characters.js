@@ -429,10 +429,18 @@ class PlayerHandsController {
     this.action = null;
     this.time = 0;
     this.usingGlb = false;
+    this.ready = new Promise((resolve) => {
+      this.resolveReady = resolve;
+    });
+    this.readyResolved = false;
 
     // 占位体：左右各造一只（不做 scale.x = -1，避免负缩放把法线翻黑）
     const rightPlaceholder = buildHandPlaceholder(1);
     const leftPlaceholder = buildHandPlaceholder(-1);
+    this.placeholders = { right: rightPlaceholder, left: leftPlaceholder };
+    // GLB 就绪前不显示占位体，避免开场透明背景后先看到占位体、随后跳成精模。
+    rightPlaceholder.visible = false;
+    leftPlaceholder.visible = false;
     // 占位体的前臂朝 +Z，所以「肘 → 指」= -Z，转到目标主轴上
     rightPlaceholder.quaternion.setFromUnitVectors(
       new THREE.Vector3(0, 0, -1),
@@ -467,17 +475,28 @@ class PlayerHandsController {
       left: { pos: this.base.left.pos.clone(), pitch: this.base.left.pitch, yaw: this.base.left.yaw, roll: this.base.left.roll },
     };
 
-    this.lagYaw = 0; // 视线跟随的阻尼滞后量
-    this.prevRigYaw = playerRig.rotation.y;
-
     this._trayLocal = new THREE.Vector3(); // 果盘在相机空间的坐标（避让用）
     if (USE_GLB_HANDS) this.loadGlb();
+    else this.finishLoad(false);
+  }
+
+  finishLoad(ok) {
+    if (this.readyResolved) return;
+    this.readyResolved = true;
+    if (!ok) {
+      this.placeholders.right.visible = true;
+      this.placeholders.left.visible = true;
+    }
+    this.resolveReady(ok);
   }
 
   /** 精模热替换：加载失败就保持占位体，整套演出不受影响 */
   loadGlb() {
     const cfg = modelConfig('toddler_arm_r') ?? modelConfig('toddler_hand_r');
-    if (!cfg?.path) return;
+    if (!cfg?.path) {
+      this.finishLoad(false);
+      return;
+    }
     loadGlb(
       gltfLoader,
       cfg.path,
@@ -491,6 +510,7 @@ class PlayerHandsController {
         const info = analyzeHandGeometry(root, { handFraction: cfg.handFraction });
         if (!info) {
           console.info('[characters] 手模型几何解析失败，沿用程序化占位体');
+          this.finishLoad(false);
           return;
         }
 
@@ -688,10 +708,12 @@ class PlayerHandsController {
           this.sleeveRig.add(this.sleeves.right, this.sleeves.left);
         }
         this.usingGlb = true;
+        this.finishLoad(true);
       },
       (err) => {
         // 加载失败静默降级到程序化占位体，不在控制台留下告警
         console.info('[characters] 幼童小手 GLB 未就绪，使用程序化占位体：', err?.message ?? err);
+        this.finishLoad(false);
       }
     );
   }
@@ -916,7 +938,6 @@ class PlayerHandsController {
   reset() {
     this.action = null;
     this.time = 0;
-    this.lagYaw = 0;
     for (const key of ['right', 'left']) {
       const b = this.base[key];
       const s = this.state[key];
@@ -932,14 +953,14 @@ class PlayerHandsController {
   }
 
   // ------------------------------------------------------------ 每帧
-  update(dt, playerRig) {
+  update(dt) {
     this.time += dt;
     this.updateFraming(); // 基准位跟着当前 FOV / 画幅走
 
-    // 视线跟随：水平朝向只跟一部分，且带阻尼滞后，避免像 FPS 枪械一样贴死屏幕
-    const rigYaw = playerRig.rotation.y;
-    this.lagYaw = damp(this.lagYaw, -rigYaw * 0.22, 4.5, dt);
-    this.rig.rotation.y = this.lagYaw;
+    // handsRig 已挂在 camera 下：相机偏航/俯仰会直接带着双手一起转。
+    // 这里不能再按 playerRig.rotation.y 叠加任何局部偏航，否则大幅转头时双手会在
+    // 画面内反向漂移（实测偏航 84° 时额外偏转 18°、右手漂移超过 0.4m）。
+    this.rig.rotation.set(0, 0, 0);
 
     const targets = this.computeTargets(dt);
     for (const key of ['right', 'left']) {
@@ -1248,6 +1269,10 @@ class MomController {
     this.action = 'idle_tired';
     this.actionTime = 0;
     this.usingGlb = false;
+    this.ready = new Promise((resolve) => {
+      this.resolveReady = resolve;
+    });
+    this.readyResolved = false;
     this.mixer = null;
     this.clips = {};
     this.actions = {};
@@ -1274,6 +1299,8 @@ class MomController {
     // 占位体
     const ph = buildMomPlaceholder();
     this.placeholder = ph;
+    // GLB 就绪前不显示占位体，避免开场透明背景后先看到占位体、随后跳成精模。
+    ph.root.visible = false;
     this.group.add(ph.root);
     this.setFacingTarget(new THREE.Vector3(0, 1.08, 0.45));
 
@@ -1298,6 +1325,13 @@ class MomController {
     };
 
     this.loadGlb();
+  }
+
+  finishLoad(ok) {
+    if (this.readyResolved) return;
+    this.readyResolved = true;
+    if (!ok) this.placeholder.root.visible = true;
+    this.resolveReady(ok);
   }
 
   /** 让妈妈面向某个世界坐标（默认：病床上的玩家） */
@@ -1452,10 +1486,14 @@ class MomController {
    */
   loadGlb() {
     const cfg = modelConfig('mom');
-    if (!cfg?.path) return;
+    if (!cfg?.path) {
+      this.finishLoad(false);
+      return;
+    }
     const primary = MODEL_INDEX.mom?.primary ?? 'mom.glb';
     if (!hasModelFile(primary)) {
       console.info('[characters] 未发现妈妈主模型 GLB（' + primary + '），保持程序化占位体');
+      this.finishLoad(false);
       return;
     }
     loadGlb(
@@ -1542,10 +1580,12 @@ class MomController {
           console.info('[characters] 妈妈主模型无骨骼，改用静态精模的整体姿态演出');
         }
         this.setAction(this.action);
+        this.finishLoad(true);
       },
       (err) => {
         // 加载失败静默降级到程序化占位体，不在控制台留下告警
         console.info('[characters] 妈妈 GLB 未就绪，使用程序化占位体：', err?.message ?? err);
+        this.finishLoad(false);
       }
     );
   }
@@ -2073,7 +2113,7 @@ export function createCharacters({ scene, playerRig, world, camera }) {
 
   function update(dt) {
     const step = Math.min(dt, 0.05);
-    hands.update(step, playerRig);
+    hands.update(step);
     mom.update(step);
     girl.update(step);
   }
@@ -2085,11 +2125,14 @@ export function createCharacters({ scene, playerRig, world, camera }) {
     girl.reset();
   }
 
+  const ready = Promise.all([hands.ready, mom.ready]).then(() => true);
+
   return {
     hands,
     mom,
     girl,
     anchor,
+    ready,
     update,
     reset,
     /** 妈妈的可见性（08:00 独处时隐藏） */

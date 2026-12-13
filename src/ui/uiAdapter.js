@@ -97,6 +97,7 @@ export function createUI(root, { canvasRoot, onEnterVR, onToggleMute } = {}) {
   let retryHandler = null;
   let replayHandler = null;
   let startHandler = null;
+  let introButtonText = '';
 
   el.start.addEventListener('click', () => startHandler?.());
   el.retry.addEventListener('click', () => retryHandler?.());
@@ -115,10 +116,17 @@ export function createUI(root, { canvasRoot, onEnterVR, onToggleMute } = {}) {
     showIntro({ title, subtitle, button, onStart }) {
       el.introTitle.textContent = title;
       el.introSub.textContent = subtitle ?? '';
+      introButtonText = button;
       el.start.textContent = button;
+      el.start.disabled = false;
       startHandler = onStart;
       el.intro.classList.remove('is-leaving');
       el.intro.hidden = false;
+    },
+    /** 模型加载门控：未就绪时按钮禁用并显示加载中。 */
+    setIntroLoading(loading) {
+      el.start.disabled = !!loading;
+      el.start.textContent = loading ? '加载中…' : introButtonText;
     },
     /** 0.6 秒：微模糊散去 + 标题淡出（由 CSS 过渡完成，结束后再 hideIntro） */
     fadeIntro() {

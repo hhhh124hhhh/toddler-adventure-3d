@@ -1020,11 +1020,13 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
   ui.setSubtitle(null);
   ui.setHover(null);
   input.resetView();
-  input.setEnabled(true);
+  // 角色 GLB 就绪前不开放拖拽：否则妈妈/双手可能在拖拽过程中从占位体跳成精模。
+  input.setEnabled(false);
 
   let introStarted = false;
+  let modelsReady = false;
   function startFromIntro() {
-    if (introStarted || state.phase !== 'intro') return;
+    if (introStarted || state.phase !== 'intro' || !modelsReady) return;
     introStarted = true;
     audio.unlockAudio(); // 点击同时解锁 Web Audio
     audio.preload(); // 异步预载真音频（无文件则全部走程序化兜底）
@@ -1057,6 +1059,19 @@ export function createGameLoop({ engine, world, ui, input, vfx: vfxArg, characte
     button: ENDING.start,
     onStart: startFromIntro,
   });
+
+  // 等妈妈与双手都完成 GLB 加载（失败则明确回退占位体）后再开放开场交互。
+  const unlockIntro = () => {
+    modelsReady = true;
+    ui.setIntroLoading(false);
+    input.setEnabled(true);
+  };
+  if (chars?.ready) {
+    ui.setIntroLoading(true);
+    chars.ready.then(unlockIntro, unlockIntro);
+  } else {
+    unlockIntro();
+  }
 
   return {
     state,
