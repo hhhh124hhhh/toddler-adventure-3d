@@ -2,6 +2,42 @@
   box-sizing: border-box;
 }
 
+:root {
+  /* ---------- 苹果风毛玻璃设计令牌 ----------
+   * 全站 UI 统一用这一组参数，避免各组件各写一套导致风格分裂。
+   * 底色一律半透明，靠 backdrop-filter 模糊背后的 3D 画面，
+   * 细描边 + 柔和投影负责"托住"文字可读性。
+   */
+  --glass-blur: 20px;
+  --glass-blur-strong: 28px;
+  --glass-blur-light: 12px;
+  --glass-saturate: 1.6;
+  --glass-light: 1.5;
+
+  /* 底色：暖白 / 暖褐两种玻璃，分别用于浅色与深色场景 */
+  --glass-tint-light: rgba(255, 250, 242, 0.42);
+  --glass-tint-dark: rgba(38, 26, 20, 0.46);
+  --glass-tint-deep: rgba(28, 19, 15, 0.58);
+
+  /* 描边：上缘略亮模拟玻璃受光 */
+  --glass-edge: rgba(255, 255, 255, 0.34);
+  --glass-edge-warm: rgba(255, 232, 200, 0.26);
+  --glass-edge-dark: rgba(0, 0, 0, 0.14);
+
+  /* 投影：低饱和暖黑，不用纯黑 */
+  --glass-shadow: 0 8px 32px rgba(38, 24, 14, 0.18);
+  --glass-shadow-strong: 0 18px 60px rgba(30, 16, 10, 0.42);
+  --glass-shadow-inset: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+
+  /* 文字：全站暖米白 + 陶土色系 */
+  --ui-text: #f4f1ea;
+  --ui-text-dim: rgba(244, 241, 234, 0.72);
+  --ui-accent: #e2674a;
+  --ui-accent-hover: #d4573a;
+  --ui-warm: #f2d79a;
+  --ui-text-dark: #2f3a40;
+}
+
 html,
 body {
   margin: 0;
@@ -9,11 +45,26 @@ body {
   overflow: hidden;
   background: #000;
   font-family: system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  color: #2f3a40;
+  color: var(--ui-text-dark);
 }
 
 [hidden] {
   display: none !important;
+}
+
+/* ---------- 全局防误选 ----------
+ * 剧情文字常被拖拽误选，浏览器默认的蓝底黄字高亮在暖色 UI 里极其突兀。
+ * 改成跟随品牌的暖橙选中态，且指针划过即取消选择。
+ */
+#hud ::selection {
+  background: rgba(226, 103, 74, 0.34);
+  color: #fff;
+  text-shadow: none;
+}
+
+#hud {
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 #app {
@@ -61,11 +112,11 @@ body {
   gap: 10px;
   padding: 8px 16px;
   border-radius: 999px;
-  /* 半透明玻璃 */
-  background: rgba(255, 255, 255, 0.34);
-  backdrop-filter: blur(12px) saturate(1.2);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  box-shadow: 0 2px 12px rgba(40, 60, 70, 0.12);
+  /* 苹果风毛玻璃 */
+  background: var(--glass-tint-light);
+  backdrop-filter: blur(20px) saturate(1.6);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--glass-shadow), var(--glass-shadow-inset);
   text-shadow: 0 1px 2px rgba(255, 255, 255, 0.55);
 }
 
@@ -78,7 +129,7 @@ body {
 
 .clock__label {
   font-size: 13px;
-  color: #6b7b84;
+  color: rgba(80, 96, 105, 0.92);
 }
 
 .floatlabel {
@@ -87,12 +138,12 @@ body {
   left: 50%;
   transform: translateX(-50%);
   padding: 8px 18px;
-  border: 2px solid rgba(216, 30, 30, 0.85);
+  border: 2px solid rgba(216, 30, 30, 0.7);
   border-radius: 10px;
-  /* 半透明玻璃 */
-  background: rgba(255, 255, 255, 0.38);
-  backdrop-filter: blur(12px) saturate(1.2);
-  box-shadow: 0 4px 16px rgba(120, 40, 40, 0.18);
+  /* 苹果风毛玻璃 */
+  background: var(--glass-tint-light);
+  backdrop-filter: blur(20px) saturate(1.6);
+  box-shadow: var(--glass-shadow), var(--glass-shadow-inset);
   color: #d81e1e;
   font-size: 20px;
   font-weight: 700;
@@ -112,11 +163,11 @@ body {
   gap: 14px;
   padding: 10px 18px;
   border-radius: 12px;
-  /* 半透明玻璃：暗红底压到 0.3，靠模糊与描边维持红色警示感 */
-  background: rgba(150, 20, 28, 0.3);
-  backdrop-filter: blur(14px) saturate(1.25);
-  border: 1px solid rgba(255, 140, 140, 0.35);
-  box-shadow: 0 6px 22px rgba(80, 10, 14, 0.24);
+  /* 苹果风毛玻璃：暗红底压到 0.24，靠模糊与描边维持红色警示感 */
+  background: rgba(150, 20, 28, 0.24);
+  backdrop-filter: blur(20px) saturate(1.6);
+  border: 1px solid rgba(255, 150, 150, 0.3);
+  box-shadow: var(--glass-shadow), var(--glass-shadow-inset);
   color: #fff;
   font-size: 16px;
   font-weight: 600;
@@ -149,11 +200,11 @@ body {
   transform: translateX(-50%);
   padding: 5px 14px;
   border-radius: 999px;
-  /* 半透明玻璃 */
-  background: rgba(20, 28, 34, 0.3);
-  backdrop-filter: blur(12px) saturate(1.2);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  /* 苹果风毛玻璃 */
+  background: var(--glass-tint-dark);
+  backdrop-filter: blur(20px) saturate(1.6);
+  border: 1px solid var(--glass-edge-warm);
+  box-shadow: var(--glass-shadow), var(--glass-shadow-inset);
   color: #fff;
   font-size: 13px;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
@@ -167,11 +218,11 @@ body {
   width: min(760px, calc(100vw - 32px));
   padding: 12px 20px;
   border-radius: 12px;
-  /* 半透明玻璃：透出 3D 画面，但靠 backdrop 模糊 + 文字阴影保住可读性 */
-  background: rgba(14, 20, 24, 0.28);
-  backdrop-filter: blur(14px) saturate(1.15);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+  /* 苹果风毛玻璃：透出 3D 画面，靠模糊 + 描边 + 文字阴影保住可读性 */
+  background: var(--glass-tint-dark);
+  backdrop-filter: blur(20px) saturate(1.6);
+  border: 1px solid var(--glass-edge-warm);
+  box-shadow: var(--glass-shadow), var(--glass-shadow-inset);
   color: #fff;
   font-size: 17px;
   line-height: 1.6;
@@ -248,12 +299,16 @@ body {
   font-family: inherit;
   cursor: pointer;
   color: #fff;
-  background: #e2674a;
-  box-shadow: 0 2px 12px rgba(160, 70, 40, 0.3);
+  /* 苹果风毛玻璃按钮：陶土色半透明 + 模糊，hover 时加深 */
+  background: rgba(226, 103, 74, 0.72);
+  backdrop-filter: blur(12px) saturate(1.6);
+  border: 1px solid rgba(255, 200, 180, 0.32);
+  box-shadow: 0 4px 18px rgba(160, 70, 40, 0.28), var(--glass-shadow-inset);
+  text-shadow: 0 1px 2px rgba(90, 30, 14, 0.5);
 }
 
 .panel__btn:hover {
-  background: #d4573a;
+  background: rgba(212, 87, 58, 0.82);
 }
 
 /* 开场：极轻透明浮层——实时 3D 病房直接透出，绝不黑屏 */
@@ -320,26 +375,32 @@ body {
   pointer-events: auto; /* 按钮本身仍可点 */
   /* 半透明按钮：透出背后实时病房，不做成实心色块 */
   background: rgba(226, 103, 74, 0.72);
-  backdrop-filter: blur(6px);
-  box-shadow: 0 4px 18px rgba(120, 50, 30, 0.28);
+  backdrop-filter: blur(12px) saturate(1.6);
+  border: 1px solid rgba(255, 200, 180, 0.32);
+  box-shadow: 0 4px 18px rgba(120, 50, 30, 0.28), var(--glass-shadow-inset);
 }
 
 .panel--intro .panel__btn:hover {
   background: rgba(226, 103, 74, 0.86);
 }
 
+/* 死亡结算卡：沿用全站苹果风毛玻璃 + 暖米白陶土色系 */
 .panel--death {
-  background: rgba(20, 10, 12, 0.94);
-  color: #fbe9e6;
-  border: 1px solid rgba(255, 90, 90, 0.35);
+  background: var(--glass-tint-deep);
+  backdrop-filter: blur(28px) saturate(1.6);
+  color: var(--ui-text);
+  border: 1px solid var(--glass-edge-warm);
+  box-shadow: var(--glass-shadow-strong), var(--glass-shadow-inset);
 }
 
 .panel--death .panel__title {
-  color: #ff6b6b;
+  color: var(--ui-accent);
+  text-shadow: 0 1px 2px rgba(30, 12, 6, 0.55);
 }
 
 .panel--death .panel__text {
   margin: 12px 0 18px;
+  color: var(--ui-text-dim);
 }
 
 /* 上下双层之间的极细暖米色横线 */
@@ -364,7 +425,7 @@ body {
   line-height: 1.8;
   letter-spacing: 0.05em;
   color: #f2d79a;
-  text-shadow: 0 0 16px rgba(255, 214, 140, 0.32);
+  text-shadow: 0 0 16px rgba(255, 214, 140, 0.22);
   animation: nag-float 2.4s ease both;
 }
 
@@ -436,8 +497,11 @@ body {
   gap: 12px 14px;
   padding: 12px 18px;
   border-radius: 16px;
-  background: rgba(255, 248, 236, 0.9);
-  box-shadow: 0 10px 36px rgba(120, 70, 20, 0.2);
+  /* 苹果风毛玻璃 */
+  background: var(--glass-tint-light);
+  backdrop-filter: blur(20px) saturate(1.6);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--glass-shadow), var(--glass-shadow-inset);
   pointer-events: auto;
   animation: footer-rise 1.8s ease both;
 }
@@ -455,8 +519,10 @@ body {
   gap: 6px;
   padding: 4px 12px;
   border-radius: 999px;
-  border: 1px solid rgba(180, 140, 90, 0.38);
-  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid var(--glass-edge-warm);
+  /* 苹果风毛玻璃徽章 */
+  background: rgba(255, 252, 246, 0.5);
+  backdrop-filter: blur(12px) saturate(1.6);
   color: #6b4c2e;
   font-size: 12.5px;
   white-space: nowrap;
@@ -490,11 +556,11 @@ body {
   justify-content: center;
   padding: 0;
   pointer-events: auto;
-  border: 1px solid rgba(255, 255, 255, 0.42);
+  border: 1px solid var(--glass-edge);
   border-radius: 50%;
-  /* 半透明玻璃 */
-  background: rgba(30, 38, 44, 0.18);
-  backdrop-filter: blur(10px);
+  /* 苹果风毛玻璃 */
+  background: var(--glass-tint-dark);
+  backdrop-filter: blur(12px) saturate(1.6);
   color: rgba(255, 255, 255, 0.82);
   cursor: pointer;
   opacity: 0.55;
@@ -505,7 +571,7 @@ body {
 
 .mute-btn:hover {
   opacity: 0.95;
-  background: rgba(30, 38, 44, 0.34);
+  background: rgba(38, 26, 20, 0.58);
 }
 
 .mute-btn.is-muted {
@@ -523,16 +589,16 @@ body {
   right: 16px;
   bottom: 16px;
   pointer-events: auto;
-  border: 1px solid rgba(255, 255, 255, 0.6);
+  border: 1px solid var(--glass-edge);
   border-radius: 999px;
   padding: 7px 16px;
   font-size: 13px;
   font-family: inherit;
   cursor: pointer;
-  color: #2f3a40;
-  /* 半透明玻璃 */
-  background: rgba(255, 255, 255, 0.42);
-  backdrop-filter: blur(12px) saturate(1.2);
-  box-shadow: 0 4px 16px rgba(40, 60, 70, 0.14);
+  color: var(--ui-text-dark);
+  /* 苹果风毛玻璃 */
+  background: var(--glass-tint-light);
+  backdrop-filter: blur(20px) saturate(1.6);
+  box-shadow: var(--glass-shadow), var(--glass-shadow-inset);
   text-shadow: 0 1px 2px rgba(255, 255, 255, 0.6);
 }
