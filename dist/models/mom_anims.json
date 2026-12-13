@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-13T02:15:11.869Z",
+  "generatedAt": "2026-12-13T06:05:50.823Z",
   "generator": "scripts/sync-models.mjs",
   "expected": [
     "mom_idle_stand.glb",
@@ -141,6 +141,20 @@
     {
       "name": "pill_spoon.glb",
       "bytes": 220448,
+      "animations": [],
+      "hasSkin": false,
+      "boneNames": []
+    },
+    {
+      "name": "toddler_arm_r.glb",
+      "bytes": 2222292,
+      "animations": [],
+      "hasSkin": false,
+      "boneNames": []
+    },
+    {
+      "name": "toddler_arm_r_rodin.glb",
+      "bytes": 206688,
       "animations": [],
       "hasSkin": false,
       "boneNames": []

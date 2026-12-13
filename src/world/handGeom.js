@@ -13,7 +13,7 @@ import * as THREE from 'three';
  *
  * 全部基于顶点与法线，不依赖任何骨骼或动画数据。
  */
-export function analyzeHandGeometry(root) {
+export function analyzeHandGeometry(root, opts = {}) {
   const pts = [];
   const nrm = [];
   const v = new THREE.Vector3();
@@ -105,18 +105,71 @@ export function analyzeHandGeometry(root) {
   };
   const spreadLow = spread(false);
   const spreadHigh = spread(true);
-  const elbowAtMin = spreadLow >= spreadHigh;
+  let elbowAtMin = spreadLow >= spreadHigh;
+
+  // ---------- 用「半径突变」复核哪端是肘部 ----------
+  //
+  // spread 启发式（哪端横向铺得更开）会被长前臂骗到：
+  // 新模型（toddler_arm_r.glb）的手指端顶点稀疏、横向半径反而不占优，
+  // 判定会把前臂当成指尖端 → handCenter 落在前臂中段，手掌定位全错。
+  //
+  // 解剖上更硬的特征是**半径的突变**：前臂是一根等半径细圆柱，
+  // 手腕处半径突然变大（手掌铺开）。沿主轴分箱比较平均半径，
+  // 半径更平稳（方差小）的那一端才是前臂。
+  const BINS = 20;
+  const binR = Array.from({ length: BINS }, () => ({ sum: 0, n: 0 }));
+  for (let i = 0; i < count; i++) {
+    const t = (ts[i] - tmin) / span;
+    const bi = Math.max(0, Math.min(BINS - 1, Math.floor(t * BINS)));
+    const dx = pts[i * 3] - center.x;
+    const dy = pts[i * 3 + 1] - center.y;
+    const dz = pts[i * 3 + 2] - center.z;
+    perp.set(dx, dy, dz).addScaledVector(axis, -ts[i]);
+    binR[bi].sum += perp.length();
+    binR[bi].n += 1;
+  }
+  const binAvg = binR.map((b) => (b.n > 0 ? b.sum / b.n : 0));
+  // 低 1/3 箱 vs 高 1/3 箱的平均半径：更小且更平稳的是前臂
+  const lowThird = binAvg.slice(0, Math.floor(BINS / 3));
+  const highThird = binAvg.slice(Math.ceil((BINS * 2) / 3));
+  const mean = (a) => a.reduce((s, x) => s + x, 0) / Math.max(1, a.length);
+  const variance = (a) => {
+    const m = mean(a);
+    return a.reduce((s, x) => s + (x - m) * (x - m), 0) / Math.max(1, a.length);
+  };
+  const lowScore = mean(lowThird) + Math.sqrt(variance(lowThird));
+  const highScore = mean(highThird) + Math.sqrt(variance(highThird));
+  // 前臂 = 更细更稳的一端（score 更低）
+  const forearmAtMin = lowScore <= highScore;
+  // 若两种判据一致才采信 radius 判据；不一致时以 radius 为准
+  // （spread 是启发式，radius 是解剖硬特征）
+  if (forearmAtMin !== elbowAtMin) {
+    elbowAtMin = forearmAtMin;
+  }
 
   // 统一：让 axis 始终由肘部指向指尖
   const dir = elbowAtMin ? 1 : -1;
   const axisToFingers = axis.clone().multiplyScalar(dir);
   for (let i = 0; i < count; i++) ts[i] *= dir;
-  const fmin = tmin * (elbowAtMin ? 1 : -1);
-  const fmax = tmax * (elbowAtMin ? 1 : -1);
+  // 翻转后 ts 的取值范围：elbowAtMin=true 时仍是 [tmin, tmax]；
+  // false 时变成 [-tmax, -tmin] —— 肘部在最小值 -tmax，指尖在最大值 -tmin。
+  // （早先这里写成 tmin * -1 / tmax * -1，两个符号都反了，
+  //   fmax 落到了肘部端 → handCut 极小 → 全部顶点被算进手掌区。
+  //   旧模型恒走 elbowAtMin=true，所以一直没暴露。）
+  const fmin = elbowAtMin ? tmin : -tmax;
+  const fmax = elbowAtMin ? tmax : -tmin;
   const fSpan = Math.abs(fmax - fmin);
 
-  // ---------- 手掌区：指尖端 32% 的顶点 ----------
-  const handCut = fmax - 0.32 * fSpan;
+  // ---------- 手掌区：指尖端 handFraction 的顶点 ----------
+  //
+  // handFraction 的含义 = 「手掌 + 手指」占总长的比例。
+  //   旧模型（toddler_hand_r.glb，成人手 + 粗前臂）：0.32，
+  //     成人前臂占比小，32% 正好落在手掌区。
+  //   新模型（toddler_arm_r.glb，幼童手 + 细长前臂）：前臂占 60%+，
+  //     沿用 0.32 会把整条前臂算进手掌 → handCenter 跑到前臂中部，
+  //     手掌定位全错。幼童模型要小得多（约 0.16）。
+  const handFraction = opts?.handFraction ?? 0.32;
+  const handCut = fmax - handFraction * fSpan;
   const handCenter = new THREE.Vector3();
   let handCount = 0;
   let radius = 0;

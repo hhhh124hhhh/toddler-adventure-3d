@@ -104,10 +104,12 @@ const HAND_DEPTH = 0.4;
 // 收到 0.52 后两只手都在画面里，袖筒从下沿穿出去，"手连着身体"的感觉才回来。
 const HAND_NDC_X = 0.52;
 const HAND_NDC_Y = -0.56;
+/** 胶囊原生轴（本地 +Y），每帧用来把小臂摆到目标朝向 */
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
 // 小臂（袖筒替身）的长度（米）：只做「手腕 → 画面外」的连接段。
 // AI 手模的成人前臂已被塌陷成手腕处的一个点，断面很小；
 // 这里补一小截圆润的小臂把断腕藏起来，并在画面下沿外收口。
-const SLEEVE_LEN = 0.11;
+const SLEEVE_LEN = 0.075;
 /**
  * 开发期手模朝向扫描：?handroll=90 可临时覆盖绕主轴的滚转角，
  * 用来一次性挑出"手背朝上、拇指朝身体中线"的那一档（生产构建会被剔除）。
@@ -159,16 +161,28 @@ function cleanCharacterMaterials(root, opts = {}) {
   const emissive = opts.emissive ?? CHARACTER_EMISSIVE;
   const emissiveIntensity = opts.emissiveIntensity ?? CHARACTER_EMISSIVE_INTENSITY;
   const roughness = opts.roughness ?? 0.88;
+  // 没有贴图的模型（Rodin 出的 toddler_arm_r.glb 材质槽是空的）
+  // 走这条兜底：直接给一个纯皮肤色的标准材质。
+  // 不兜底的话 mesh.material === null，渲染出来是纯白的手。
+  const fallbackColor = opts.color ?? PALETTE.skin;
   root.traverse((o) => {
     if (!o.isMesh) return;
     o.castShadow = true;
     o.receiveShadow = false; // 角色自阴影黑斑会让脸直接变成黑炭
+    if (!o.material) {
+      o.material = new THREE.MeshStandardMaterial({ color: fallbackColor });
+    }
     const fix = (m) => {
       if (!m) return;
       if (Array.isArray(m)) {
         m.forEach(fix);
         return;
       }
+      // 显式指定颜色时强制套用（给没有贴图的模型上色）。
+      // GLTFLoader 对无材质槽的 primitive 会自动补一个默认白色材质，
+      // 所以「material 为 null 就补一个」的兜底永远不会触发 ——
+      // 必须在这里按 opts.color 覆盖，否则渲染出来是纯白的手。
+      if (opts.color !== undefined) m.color.set(opts.color);
       m.metalness = 0;
       m.roughness = roughness;
       // 脏 AO / 脏金属粗糙贴图：直接摘掉，避免二次压黑
@@ -229,30 +243,38 @@ function extentAlongAxis(root, axis) {
 /**
  * 幼童小臂：从手腕往肘部方向接一小段圆润的手臂，把塌陷后外露的断腕盖住。
  *
- * 方向：沿手模型的前臂轴反向（= 肘部方向）烘焙进顶点。
- *   bake 之后手模型的局部坐标已被旋转到「前臂轴 = HAND_FORWARD」，
- *   所以 holder 局部空间里 HAND_FORWARD 的反向就是肘部方向。
+ * 几何沿「手 holder 局部空间的 +Y」建模（胶囊原生轴），
+ * 但**不烘焙朝向**：真正的旋转在 updateSleeves() 里每帧按世界方向重算。
  *
- * 为什么不用「病号服白筒」：
- *   双手挂在相机下、位于画面下角，肘部方向恰好指向镜头 ——
- *   任何开口圆筒从这个角度看过去都是一根横躺的空心白管，
- *   实测 0.055m 的筒被透视放大到 160x115px，喧宾夺主。
- *   VR 端本来就只渲染手部骨骼、没有袖子，Web 端多出来的白管
- *   正是「和 VR 端不一样」的根源。改为同肤色圆润小臂后，
- *   既补上了「手连着身体」的连接感，又不会再读作管子。
+ * 为什么必须每帧重算（而不是把朝向烙进几何体）：
+ *   烘焙版里小臂轴固定相对手 —— 手一前伸，轴就跟着转到「正对镜头」
+ *   （实测 vsToCam 0.289 → 0.575），0.11m 的圆柱被透视放大成一整根
+ *   横躺的肉色管子，遮住半个画面。这是「一动手就穿帮」的真凶。
+ *   改成相对世界固定后，小臂永远顺着重力垂向画面下缘外，
+ *   无论手前伸、上抬还是转身，都不会横躺进构图。
+ *
+ * 材质同肤色：VR 端只渲染手部骨骼、没有袖子，
+ * Web 端多出来的这一截曾被读作「白色条纹管子」，
+ * 正是「和 VR 端不一样」的根源。
  */
-function buildSleeve({ near, radius, farRadius }) {
+function buildSleeve({ radius, farRadius }) {
   const length = SLEEVE_LEN;
   const rFar = farRadius ?? radius * 0.86;
   // 肘端更细：幼童小臂向肘部收细，避免"等径管子"的机械感
-  // 方向：bake 后手模型局部坐标的前臂轴 = HAND_FORWARD，反向即肘部方向
-  const dir = HAND_FORWARD.clone().negate();
-  // 用胶囊而不是开口圆柱：两端都有半球收口，不会在任何角度露出"空心管口"
   const geo = new THREE.CapsuleGeometry(radius, length, 4, 16);
-  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
-  const m = new THREE.Matrix4().makeRotationFromQuaternion(q);
-  m.setPosition(dir.clone().multiplyScalar(near + length / 2));
-  geo.applyMatrix4(m);
+  // 胶囊沿 Y，向肘端收细：把下端半径收一点（Y = -length/2 那一端）
+  const pos = geo.attributes.position;
+  const v = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i += 1) {
+    v.fromBufferAttribute(pos, i);
+    const t = (v.y + length / 2) / length; // 0 = 肘端, 1 = 手腕端
+    const k = 1 + (rFar / radius - 1) * (1 - t);
+    v.x *= k;
+    v.z *= k;
+    pos.setXYZ(i, v.x, v.y, v.z);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
   const mesh = new THREE.Mesh(
     geo,
     new THREE.MeshStandardMaterial({
@@ -427,6 +449,13 @@ class PlayerHandsController {
     this.left.add(leftPlaceholder);
     this.rig.add(this.right, this.left);
 
+    // 小臂独立成组：挂在 handsRig 下而不是手 holder 下，
+    // 朝向由 updateSleeves() 每帧按世界方向重算（见 buildSleeve 注释）。
+    this.sleeveRig = new THREE.Group();
+    this.sleeveRig.name = 'sleeveRig';
+    this.sleeves = { right: null, left: null };
+    this.rig.add(this.sleeveRig);
+
     // 基准位：每帧按当前 FOV / 画幅重算（updateFraming），双手安静落在画面下方的左右角
     this.base = {
       right: { pos: new THREE.Vector3(0.3, -0.2, -HAND_DEPTH), pitch: 0, yaw: 0, roll: 0 },
@@ -447,16 +476,19 @@ class PlayerHandsController {
 
   /** 精模热替换：加载失败就保持占位体，整套演出不受影响 */
   loadGlb() {
-    const cfg = modelConfig('toddler_hand_r');
+    const cfg = modelConfig('toddler_arm_r') ?? modelConfig('toddler_hand_r');
     if (!cfg?.path) return;
     loadGlb(
       gltfLoader,
       cfg.path,
       (gltf) => {
-        const root = gltf.scene;
+        // V2Fun 多视图模型实际是左手；先在加载阶段镜像源几何。
+        // 这一步在测量/烘焙之前，所以 info.axis、handCenter、截断方向都跟着翻，
+        // 后续「原始→右手 / mirrorX→左手」的语义才正确。
+        const root = cfg.mirrorSource ? mirrorX(gltf.scene) : gltf.scene;
 
         // ① 量模型：手臂主轴（肘 → 指）、手掌中心、张开的手指跨度
-        const info = analyzeHandGeometry(root);
+        const info = analyzeHandGeometry(root, { handFraction: cfg.handFraction });
         if (!info) {
           console.info('[characters] 手模型几何解析失败，沿用程序化占位体');
           return;
@@ -520,9 +552,24 @@ class PlayerHandsController {
         //    前臂末端是斜切的断面」。前臂的问题不是"太长"而是"根本不该存在"，
         //    所以这里不做压缩 —— 直接把整段前臂塌陷成手腕处的一个小点（彻底消失），
         //    只保留手掌 + 手指，再从手腕接一条长到画面外的病号服袖筒。
+        //
+        //    新模型（toddler_arm_r.glb）是「幼童手 + 细前臂」，
+        //    前臂是模型的一部分、比例已经正确，**不能塌陷** ——
+        //    塌了就只剩手掌，还得再补一段 sleeve，等于白做。
+        const selfForearm = cfg.selfForearm === true;
         const ext = extentAlongAxis(baked, HAND_FORWARD);
         const modelSpan = Math.max(ext.tMax - ext.tMin, 1e-4);
         const wristT = ext.tMax - 0.32 * modelSpan; // 手腕（手掌区 32% 分界）
+        // 自带上臂的模型：保留手腕外一小段前臂，其余截掉。
+        //
+        // 为什么不能整条保留：前臂方向是烘焙进模型的，固定跟着手转。
+        // 手一举起（pushAway），前臂就跟着横到画面上方、遮住半个视野
+        // —— 这正是旧模型「一动手就穿帮」的老问题，自带前臂会原样复现。
+        //
+        // 截短后：手掌用新模型的幼童比例（正确），长段小臂交给 sleeve
+        // 每帧按「垂直掌心轴 + 朝画面下方」重算（方向可控）。
+        const keepLen = cfg.forearmKeep ?? 0;
+        const cutT = selfForearm && keepLen > 0 ? wristT - keepLen : wristT;
         const axis = HAND_FORWARD;
         const v = new THREE.Vector3();
         const perp = new THREE.Vector3();
@@ -532,21 +579,35 @@ class PlayerHandsController {
         const junkCenter = info.handCenter.clone().applyQuaternion(q).multiplyScalar(scale);
         let junk = 0;
         baked.traverse((o) => {
-          if (!o.isMesh) return;
-          const pos = o.geometry?.attributes?.position;
-          if (!pos) return;
-          for (let i = 0; i < pos.count; i += 1) {
+            if (!o.isMesh) return;
+            const pos = o.geometry?.attributes?.position;
+            if (!pos) return;
+            for (let i = 0; i < pos.count; i += 1) {
             v.fromBufferAttribute(pos, i);
             const t = v.dot(axis);
-            if (t < wristT) {
-              // 成人前臂 → 塌陷到手腕截面上的一个小点
-              perp.copy(v).addScaledVector(axis, -t).multiplyScalar(0.05);
-              v.copy(axis).multiplyScalar(wristT).add(perp);
+            if ((!selfForearm || keepLen > 0) && t < cutT) {
+              // 前臂 → 塌陷到截断面上的一个小点
+              //
+              // 关键：perp 的收缩系数必须极小（这里 0.006）。
+              // 早先用 0.05，把整段成人前臂的 4896 个顶点压成一个
+              // 半径约 4.8cm 的球状团 —— 那不是"一个小点"，而是一根
+              // 比我们的小臂（半径 1.9cm）粗 2.5 倍的肉色棒槌，
+              // 举手的瞬间横在画面上方，比手模型本身还显眼。
+              // 系数越小，前臂越接近真正的点，断面不会外露。
+              perp.copy(v).addScaledVector(axis, -t).multiplyScalar(0.006);
+              v.copy(axis).multiplyScalar(cutT).add(perp);
               pos.setXYZ(i, v.x, v.y, v.z);
               continue;
             }
             // 手掌 / 手指区：剔掉远离手掌的飘碎片
-            if (v.distanceTo(junkCenter) > junkR) {
+            //
+            // 自带上臂的模型（toddler_arm_r.glb）**必须跳过**：
+            //   junkR = 手掌跨度 × 1.15，前臂必然超出这个半径 ——
+            //   整条前臂会被判成野几何、全部搬到 junkCenter，
+            //   结果是 7349 个顶点塌成一个点，产生大量退化三角形，
+            //   帧率被拖到 0.075 倍速（实测 6 秒只推进 0.45 秒游戏时间）。
+            //   Rodin 的输出本身是干净网格，没有野几何，不需要清理。
+            if (!selfForearm && v.distanceTo(junkCenter) > junkR) {
               v.copy(junkCenter);
               pos.setXYZ(i, v.x, v.y, v.z);
               junk += 1;
@@ -559,9 +620,14 @@ class PlayerHandsController {
 
         // 手掌半宽：用「张开的手指跨度」反推（handRadius 会被模型里的野几何污染）
         const palmR = Math.max((info.fingerSpread ?? 0.4) * scale, 0.03);
-        // 小臂半径：比手掌略细（幼童小胖手 + 一段细手臂的观感），
-        // 取手掌半宽的 0.5 —— 再粗就会读成"粗管子"。
-        const sleeveR = palmR * 0.5;
+        // 小臂半径。
+        //
+        // 关键：不能用 palmR * 0.5。当前手模是**成人写实手**，
+        // 成人手掌半宽 ≈ 4.5cm，缩放到 9.5cm 的幼儿跨度后仍约 3.7cm，
+        // 取一半就是 1.87cm —— 直径 3.75cm 的小臂比缩放后的手掌还宽，
+        // 举起来就是一根横在画面上的肉色棒槌（实测 559x350px）。
+        // 幼儿上臂本来就细，取 palmR * 0.34（直径约 2.6cm）才读作手臂。
+        const sleeveR = palmR * 0.34;
         console.info(
           '[characters] 幼童手模诊断：',
           JSON.stringify({
@@ -576,16 +642,8 @@ class PlayerHandsController {
           })
         );
         holder.add(baked);
-        // 袖口从手腕往画面下方延伸并很快出画：不横躺在构图里，也不露出断腕。
-        // 起点往手掌内部挪 0.02 —— 否则袖口边缘会在手腕处露出一圈白箍。
-        holder.add(
-          buildSleeve({
-            near: wristT - 0.02,
-            radius: sleeveR,
-          })
-        );
 
-        // 右手换精模；左手用完整烘焙镜像（几何体真正左右翻转，绕序正确、不发黑）
+        // 右手换精模；左手用完整烘焙镜像（几何体真正左右翻转、绕序正确、不发黑）
         this.right.clear();
         this.right.add(holder);
         const left = new THREE.Group();
@@ -593,6 +651,42 @@ class PlayerHandsController {
         left.add(leftHolder);
         this.left.clear();
         this.left.add(left);
+
+        // 小臂不挂在手 holder 下：那样它的朝向会跟着手一起转，
+        // 手一前伸/上抬，小臂就转到正对镜头（实测 vsToCam 0.29 → 0.58），
+        // 0.11m 的圆柱被透视放大成一整根横躺的肉色管子。
+        // 改为挂在 handsRig 下，由 updateSleeves() 每帧按世界方向重算朝向。
+        //
+        // 两种手模的差别：
+        //   - 旧模型（toddler_hand_r.glb）：**成人手**，模型自带一段粗成人前臂，
+        //     这段前臂已被塌陷到手腕断面，所以需要额外补一小截 sleeve。
+        //   - 新模型（toddler_arm_r.glb）：**幼童手 + 细前臂**，
+        //     前臂本身就是模型的一部分，比例已经正确，
+        //     再补 sleeve 反而多一截多余的肉。
+        //     → cfg.selfForearm = true 时不补 sleeve，锚点直接落在肘端断面。
+        //
+        //     但若配了 forearmKeep（截短保留一小段），截断面在 cutT，
+        //     长段小臂仍要交给 sleeve 补 —— 方向可控，举手不会横进画面。
+        if (selfForearm && !(keepLen > 0)) {
+          // 模型自带完整前臂：不补 sleeve
+          this.sleeves.right = null;
+          this.sleeves.left = null;
+          this.sleeveAnchors = null;
+          this.sleeveRig.clear();
+        } else {
+          this.sleeves.right = buildSleeve({ radius: sleeveR });
+          this.sleeves.left = buildSleeve({ radius: sleeveR });
+          // 截断面在 baked 几何里的位置（手 holder 局部空间）：
+          // 前臂被塌陷到 axis * cutT 处，断面就在那儿。
+          // 小臂必须从断面接出 —— 接在掌心会从手背"长出来"，看起来与手掌断裂。
+          const anchorT = selfForearm ? cutT : wristT;
+          this.sleeveAnchors = {
+            right: HAND_FORWARD.clone().multiplyScalar(anchorT),
+            left: HAND_FORWARD_LEFT.clone().multiplyScalar(anchorT),
+          };
+          this.sleeveRig.clear();
+          this.sleeveRig.add(this.sleeves.right, this.sleeves.left);
+        }
         this.usingGlb = true;
       },
       (err) => {
@@ -625,6 +719,103 @@ class PlayerHandsController {
     const y = HAND_NDC_Y * halfH;
     this.base.right.pos.set(x, y, -HAND_DEPTH);
     this.base.left.pos.set(-x, y, -HAND_DEPTH);
+  }
+
+  /**
+   * 每帧重算两只小臂的位置与朝向。
+   *
+   * 关键：小臂的朝向是**相对镜头固定**的（顺着画面下方垂落），不是相对手。
+   *   相对手 → 手前伸/上抬时小臂轴跟着转到正对镜头
+   *   （实测 vsToCam 0.29 → 0.58），0.11m 的圆柱被透视放大成一整根
+   *   横躺的肉色管子盖住半个画面。这是「一动手就穿帮」的真凶。
+   *   相对镜头 → 小臂永远从手腕往画面下缘外垂落，
+   *   无论手前伸、上抬还是转身，都不会横躺进构图。
+   *
+   * 朝向 = 向下 + 朝各自外侧张开 + 略微远离镜头：
+   *   向下/张开 → 尽快出画；远离镜头 → 不会因透视缩成一个圆盘。
+   */
+  updateSleeves() {
+    if (!this.sleeves.right || !this.sleeves.left) return;
+    const anchors = this.sleeveAnchors;
+    if (!anchors) return;
+    this.rig.updateMatrixWorld(true);
+
+    const wrist = this._sleeveWrist ?? (this._sleeveWrist = new THREE.Vector3());
+    const dir = this._sleeveDir ?? (this._sleeveDir = new THREE.Vector3());
+    const q = this._sleeveQuat ?? (this._sleeveQuat = new THREE.Quaternion());
+    const palm = this._sleevePalm ?? (this._sleevePalm = new THREE.Vector3());
+    const ref = this._sleeveRef ?? (this._sleeveRef = new THREE.Vector3());
+    const camFwd = this._sleeveCamFwd ?? (this._sleeveCamFwd = new THREE.Vector3());
+    const camFwd2 = this._sleeveCamFwd2 ?? (this._sleeveCamFwd2 = new THREE.Quaternion());
+    const camDown = this._sleeveCamDown ?? (this._sleeveCamDown = new THREE.Vector3());
+    const worldQuat = this._sleeveWorldQuat ?? (this._sleeveWorldQuat = new THREE.Quaternion());
+
+    for (const key of ['right', 'left']) {
+      const sleeve = this.sleeves[key];
+      const hand = key === 'right' ? this.right : this.left;
+      const sign = key === 'right' ? 1 : -1;
+
+      // 手腕断面（手 holder 局部空间）→ 世界 → rig 局部空间
+      hand.updateWorldMatrix(true, false);
+      wrist.copy(anchors[key]).applyMatrix4(hand.matrixWorld);
+      this.rig.worldToLocal(wrist);
+
+      // 顶点分布实测：t = +wristT(0.0203) 处有 4996 个顶点（塌陷的手腕断面），
+      // 更远处 tMax = 0.0782 只有几百个 —— 断面在手 holder 局部空间的 +axis 侧。
+
+      // rig 局部空间里合成最终朝向。
+      //
+      // 方向规则（第一人称 viewmodel 标准做法）：
+      //   小臂 = 从手腕**垂直于掌心轴**、往**画面下方**延伸。
+      //
+      // 为什么必须垂直于掌心轴：
+      //   掌心轴 = 烘焙时把手模型对齐到 HAND_FORWARD 的那个方向。
+      //   小臂在解剖上就是从手腕沿掌心轴的侧面往肘部长。
+      //   一旦不垂直，小臂就斜穿过手掌、从掌心探出来，
+      //   渲染出来是一根横插在手上的棍子
+      //   （实测手腕端偏离掌心轴 5.4cm，还往掌心前方探了 3.2cm）。
+      //
+      // 为什么必须往画面下方：
+      //   双手钉在画面下角，小臂往下长 = 自然出画；
+      //   往上长 = 横在构图中央挡视野（用户截图里的"两根肉色棒槌"）。
+      //
+      // 实现：在**世界空间**求解，避免 rig / holder / 世界三个空间混用
+      //   （之前在 rig 局部算叉乘、又跟世界空间的掌心轴混着比，
+      //     得到的垂直关系根本不成立）。
+      //
+      //   掌心轴（世界）→ 取屏幕下方在这个轴的垂直平面内的投影 → 归一化。
+      //   这样得到的方向：既严格垂直于掌心轴，又尽量朝画面下方。
+      const palmAxis = key === 'right' ? HAND_FORWARD : HAND_FORWARD_LEFT;
+      // 掌心轴的世界表示
+      palm.copy(palmAxis).transformDirection(hand.matrixWorld).normalize();
+      // 画面下方在世界的方向（相机的下方向）
+      this.camera.getWorldDirection(camFwd);
+      camDown.set(0, -1, 0).applyQuaternion(camFwd2.copy(this.camera.getWorldQuaternion(new THREE.Quaternion())).invert());
+      // 把 camDown 投影到垂直于掌心轴的平面
+      dir.copy(camDown).addScaledVector(palm, -camDown.dot(palm));
+      if (dir.lengthSq() < 1e-8) {
+        // 极端姿态：画面下方几乎平行于掌心轴 → 任取一个垂直方向
+        ref.set(1, 0, 0);
+        if (Math.abs(palm.dot(ref)) > 0.9) ref.set(0, 0, 1);
+        dir.copy(ref).cross(palm).normalize();
+      } else {
+        dir.normalize();
+      }
+
+      // 上面算出的 dir 是**世界空间**方向，
+      // 而 sleeve 的 quaternion / position 用的是 **rig 局部空间**，
+      // 这里统一转到 rig 局部再应用（sleeveRig 是 rig 的子节点、无自身旋转，
+      // 所以 rig 局部 = sleeveRig 局部）。
+      this.rig.getWorldQuaternion(worldQuat).invert();
+      dir.applyQuaternion(worldQuat);
+
+      // 胶囊的本地 +Y 指向肘侧（远离手掌），-Y 才是接缝端。
+      q.setFromUnitVectors(UP_AXIS, dir);
+      sleeve.quaternion.copy(q);
+      // 胶囊中心 = 手腕 + dir * (长度/2 - 重叠量)，重叠一点让根部藏进断面
+      sleeve.position.copy(wrist).addScaledVector(dir, SLEEVE_LEN * 0.5 - 0.02);
+      sleeve.visible = hand.visible;
+    }
   }
 
   /** 把世界坐标换算成 handsRig 局部坐标 */
@@ -763,6 +954,9 @@ class PlayerHandsController {
     this.left.position.copy(this.state.left.pos);
     this.right.rotation.set(this.state.right.pitch, this.state.right.yaw, this.state.right.roll);
     this.left.rotation.set(this.state.left.pitch, this.state.left.yaw, this.state.left.roll);
+
+    // 小臂最后更新：手的位置/姿态定了，才能把袖口接到正确的手腕上
+    this.updateSleeves();
   }
 
   /**

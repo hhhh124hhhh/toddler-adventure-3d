@@ -218,6 +218,41 @@ export const MODEL_CONFIG = {
       emissiveIntensity: 0.22,
     },
   },
+  toddler_arm_r: {
+    path: '/models/toddler_arm_r.glb',
+    fit: 'palm',
+    palmSize: 0.075,
+    // 模型自带细前臂（Rodin 多视图图生 3D，幼童比例）。
+    // 自带上臂 → 不塌陷前臂、不再补 sleeve，前臂就是模型的一部分。
+    selfForearm: true,
+    // 截短前臂：只保留手腕外 2.5cm，其余塌陷掉。
+    // 长段小臂交给 sleeve 每帧重算方向 —— 手举起时不会横进画面。
+    forearmKeep: 0.025,
+    // V2Fun 三视图导出的网格实际是左手：不先镜像的话，右手位置会显示左手形状。
+    // 烘焙前翻一次源几何，后面的「右手原样 / 左手镜像」流程才成立。
+    mirrorSource: true,
+    // 分箱实测：手腕在全长 43% 处（半径从手掌的 0.45 突变为前臂的恒定 0.33）。
+    handFraction: 0.43,
+    rotation: [-90, 0, 0],
+    rotationY: 0,
+    // 绕手臂主轴的滚转角（度）。四档实拍对比（?handroll=0/90/180/270）定标：
+    //   0   = 手背朝上、手指朝前、前臂从画面右下伸入 —— 第一人称唯一正确的读法
+    //   90  = 手侧立、拇指朝上
+    //   180 = 掌心朝上张开
+    //   270 = 掌心朝上、手指朝左（沿用旧模型的标定值，对新模型是错的）
+    rollDeg: 0,
+    offset: [0, 0, 0],
+    groundToY: 'base',
+    doubleSide: true,
+    material: {
+      // Rodin 出的模型材质槽是空的（GLTFLoader 会补一个默认白色材质），
+      // 必须显式给肤色，否则渲染出来是纯白的手。
+      color: 0xf7d3c1,
+      roughness: 0.88,
+      emissive: 0x4a3228,
+      emissiveIntensity: 0.22,
+    },
+  },
 };
 
 /** 取配置；未登记的资产返回 null（调用方自行处理，绝不抛错） */

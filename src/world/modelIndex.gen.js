@@ -128,6 +128,18 @@ export const MODEL_INDEX = {
       "hasSkin": false,
       "boneNames": []
     },
+    "toddler_arm_r.glb": {
+      "bytes": 2222292,
+      "animations": [],
+      "hasSkin": false,
+      "boneNames": []
+    },
+    "toddler_arm_r_rodin.glb": {
+      "bytes": 206688,
+      "animations": [],
+      "hasSkin": false,
+      "boneNames": []
+    },
     "toddler_hand_r.glb": {
       "bytes": 199732,
       "animations": [],
