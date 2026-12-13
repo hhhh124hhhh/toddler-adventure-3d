@@ -104,8 +104,9 @@ const HAND_DEPTH = 0.4;
 // 收到 0.52 后两只手都在画面里，袖筒从下沿穿出去，"手连着身体"的感觉才回来。
 const HAND_NDC_X = 0.52;
 const HAND_NDC_Y = -0.56;
-// 袖筒长度（米）：从手腕一路伸到画面外。0.45m 远超任何机位下的可见范围，
+// 袖筒长度（米）：从手腕一路伸到画面外。0.32m 已超出任何机位下的可见范围，
 // 断口永远落在画外 —— 不会再出现"管子端口"。
+// 太长的话画面下沿会出现一大截条纹管子，喧宾夺主。
 const SLEEVE_LEN = 0.32;
 /**
  * 开发期手模朝向扫描：?handroll=90 可临时覆盖绕主轴的滚转角，
@@ -123,8 +124,8 @@ gltfLoader.setMeshoptDecoder(MeshoptDecoder);
 const PALETTE = {
   skin: 0xf7d3c1,
   skinSoft: 0xecc0ab,
-  cuff: 0xf2f7fb,
-  cuffStripe: 0xcfe2f4,
+  cuff: 0xf2ece0,
+  cuffStripe: 0xe8d8c2,
   momSkin: 0xf6d2be,
   momHair: 0x4a2f2a,
   momCardigan: 0xb9c4d2,
@@ -143,16 +144,19 @@ function mat(color, roughness = 0.82, metalness = 0) {
   return new THREE.MeshStandardMaterial({ color, roughness, metalness });
 }
 
-/** 病号服袖口：浅蓝白细条纹（程序化贴图，不吃外部资源） */
+/** 病号服袖口：暖米白细条纹（程序化贴图，不吃外部资源）
+ *  配色与全站暖色系一致（米白 #f2ece0 + 浅陶土 #e8d8c2），
+ *  条纹刻意画稀：密条纹在近景会糊成噪点，像塑料管子而不是布料。
+ */
 function cuffTexture() {
   const canvas = document.createElement('canvas');
   canvas.width = 64;
   canvas.height = 64;
   const g = canvas.getContext('2d');
-  g.fillStyle = '#f2f7fb';
+  g.fillStyle = '#f2ece0';
   g.fillRect(0, 0, 64, 64);
-  g.fillStyle = '#cfe2f4';
-  for (let x = 0; x < 64; x += 8) g.fillRect(x, 0, 4, 64);
+  g.fillStyle = '#e8d8c2';
+  for (let x = 0; x < 64; x += 16) g.fillRect(x, 0, 3, 64);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
@@ -245,20 +249,27 @@ function extentAlongAxis(root, axis) {
 }
 
 /**
- * 病号服长袖筒：沿前臂往后（朝肘部方向）接一段浅蓝白条纹袖子。
- * 唯一目的：把 AI 手掌前臂的截断口彻底盖住 —— 任何视角都看不到断腕。
+ * 病号服长袖筒：从手腕往画面下方接一段暖米白条纹袖子。
+ *
+ * 为什么要偏离手臂主轴：
+ *   手臂主轴（肘→指尖）是朝前上方的，反向（朝肘部）就是朝画面外上方伸出 ——
+ *   那会让整条袖筒横躺在画面两侧，像两根白管子横穿构图。
+ *   第一人称观感里，幼童的手应该是"从画面下方伸进来"，袖子顺着重力往下走，
+ *   很快就离开视野，观众只会看到"手从下方来"，而不是"两根管子"。
+ *
  * 几何体的朝向 / 位置直接烘焙进顶点（不靠对象变换），
  * 这样左右手镜像（mirrorX）时才不会错位。
  */
-function buildSleeve({ near, far, radius, farRadius }) {
-  const dir = HAND_FORWARD.clone().negate(); // 袖筒朝肘部（画面外）方向
-  const length = Math.max(near - far, 0.02);
-  const rFar = farRadius ?? radius * 0.94;
-  const geo = new THREE.CylinderGeometry(radius * 1.1, rFar, length, 24, 1, true);
+function buildSleeve({ near, radius, farRadius }) {
+  // 朝画面正下方并略微向后：袖子往下出画
+  const dir = new THREE.Vector3(0, -1, 0.12).normalize();
+  const length = SLEEVE_LEN;
+  const rFar = farRadius ?? radius * 0.86;
+  // 肘端更细：幼童小臂向肘部收细，避免"等径管子"的机械感
+  const geo = new THREE.CylinderGeometry(radius * 0.96, rFar, length, 20, 1, true);
   const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
   const m = new THREE.Matrix4().makeRotationFromQuaternion(q);
-  const centerT = near - length / 2;
-  m.setPosition(HAND_FORWARD.clone().multiplyScalar(centerT));
+  m.setPosition(dir.clone().multiplyScalar(near + length / 2));
   geo.applyMatrix4(m);
   const mesh = new THREE.Mesh(
     geo,
@@ -568,7 +579,9 @@ class PlayerHandsController {
 
         // 手掌半宽：用「张开的手指跨度」反推（handRadius 会被模型里的野几何污染）
         const palmR = Math.max((info.fingerSpread ?? 0.4) * scale, 0.03);
-        const sleeveR = palmR * 0.95;
+        // 袖筒半径：幼童前臂明显细于手掌（病号服袖口会松垮，但不能是"管子"）。
+        // 取手掌半宽的 0.62 —— 仍是成人小臂的合理比例（腕周约手掌宽的六成）。
+        const sleeveR = palmR * 0.62;
         console.info(
           '[characters] 幼童手模诊断：',
           JSON.stringify({
@@ -583,11 +596,11 @@ class PlayerHandsController {
           })
         );
         holder.add(baked);
-        // 袖口一直延伸到画面外：0.45m 远超任何机位下的可见范围，断口永远落在画外
+        // 袖口从手腕往画面下方延伸并很快出画：不横躺在构图里，也不露出断腕。
+        // 起点往手掌内部挪 0.02 —— 否则袖口边缘会在手腕处露出一圈白箍。
         holder.add(
           buildSleeve({
-            near: wristT + 0.004,
-            far: wristT - SLEEVE_LEN,
+            near: wristT - 0.02,
             radius: sleeveR,
           })
         );
