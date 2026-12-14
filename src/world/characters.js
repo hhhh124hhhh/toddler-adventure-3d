@@ -77,6 +77,23 @@ const MOM_CARRY_SPOTS = {
 const MOM_HAND_OFFSET = new THREE.Vector3(0.26, 1.06, -0.45);
 
 /**
+ * 道具相对「掌心」的位置修正（米）。
+ *   up    —— 沿掌心法线（掌面朝向）抬高/压低：托盘在手背上沿，勺子在掌心下沿
+ *   along —— 沿手指方向前后挪
+ */
+const MOM_CARRY_PALM = {
+  // 果盘是有把手的托盘：挂在掌心略靠手指一侧，托盘沿压在虎口上方。
+  fruit_tray: { up: 0.045, along: -0.02 },
+  // 调羹压在掌心正中并抬到掌面上方（up 为负 = 逆着掌心法线，即朝上/朝镜头一侧），
+  // 回挪到指根附近才像握在手里；压得太低会被手掌网格吃掉。
+  pill_spoon: { up: -0.035, along: 0.0 },
+};
+const _carryCenter = new THREE.Vector3();
+const _carryFinger = new THREE.Vector3();
+const _carryNormal = new THREE.Vector3();
+const _carryAnchor = new THREE.Vector3();
+
+/**
  * 托举高度带（世界 Y，单位米）：
  *   护栏顶 ≈ 0.94~0.96m，拖着的果盘 / 药勺必须落在 1.04~1.08m 才彻底高过护栏。
  */
@@ -1628,13 +1645,16 @@ class MomController {
       this.mixer.update(dt);
       this.updateDetails?.(dt, this.action);
       this.applyHeadLife(dt); // 必须在 mixer 之后：mixer 每帧重写骨骼，叠加不会累积
+      this.snapCarriedProp(); // 吸附必须在 mixer 之后：手骨这一帧的位置才是最终值
       return;
     }
     if (this.usingGlb && this.glbHolder) {
       this.updateStaticAct(dt);
+      this.snapCarriedProp();
       return;
     }
     this.applyJointTargets(false, dt);
+    this.snapCarriedProp();
   }
 
   /**
@@ -1646,20 +1666,86 @@ class MomController {
    * 不和 24 小时状态机抢同一个 transform。
    */
   applyCarrySpot() {
-    if (this.action !== 'lean_feed' || !this.world?.props) return;
+    if (this.action !== 'lean_feed' || !this.world?.props) {
+      this._carriedId = null;
+      return;
+    }
     const id = this.carryPropId();
     const spot = id ? MOM_CARRY_SPOTS[id] : null;
-    if (!spot) return;
+    if (!spot) {
+      this._carriedId = null;
+      return;
+    }
     // 药瓶红字提前亮出来：告诉玩家"先看清这是什么药"。
     // 否则第一次点药勺就是吞药 —— 玩家连一次"我不要"的机会都没有。
     if (spot.id === 'pill_spoon') this.world.setMedLabelVisible?.(true);
     const prop = this.world.props.get(spot.id);
-    if (!prop || !prop.holder.visible) return;
+    if (!prop || !prop.holder.visible) {
+      this._carriedId = null;
+      return;
+    }
     // 放手时机由妈妈的 action 决定：她一转姿态（推开果盘 / 扑过来抱住），
     // 道具就交还给玩法层去 damp —— 这里不再用位置距离判断（吸附本身就会让位置偏离）。
     this.targetPos.set(spot.x, 0, spot.z);
-    const hand = this.group.localToWorld(MOM_HAND_OFFSET.clone());
-    prop.holder.position.copy(hand);
+    // 这里只登记「本帧该吸附谁」，真正的吸附在 mixer 之后（见 snapCarriedProp）：
+    // 动画在这一帧才把骨骼摆到位，提前吸附会滞后一帧，看起来像道具飘在身前。
+    this._carriedId = spot.id;
+  }
+
+  /**
+   * 把妈妈端着的道具钉到她真正的右手掌心。
+   *
+   * 旧实现把道具放在妈妈节点的固定偏移上（见 MOM_HAND_OFFSET）。那是给零骨骼
+   * 占位体准备的：现用的 mom.glb 是 61 根骨骼的动画模型，手随 lean_feed 动画
+   * 摆到别处，固定偏移就落在身前空中 —— 调羹看起来悬空、不在手里。
+   *
+   * 现在从四根掌指骨（食指/中指/无名指/小指）求掌心，再沿「掌心 → 中指根」
+   * 得到手指方向，掌心法线取手指方向与掌宽方向的叉积。没有任何可握持的掌心时
+   * 回退到旧的固定偏移，占位体照旧。
+   */
+  snapCarriedProp() {
+    const id = this._carriedId;
+    if (!id) return;
+    const prop = this.world?.props?.get(id);
+    if (!prop?.holder?.visible) return;
+    const holder = prop.holder;
+    const palm = this._palmBones ?? this.resolvePalmBones();
+    if (!palm) {
+      this.group.updateWorldMatrix(true, false);
+      holder.position.copy(this.group.localToWorld(_carryAnchor.copy(MOM_HAND_OFFSET)));
+      return;
+    }
+    this.group.updateWorldMatrix(true, true);
+    _carryCenter.set(0, 0, 0);
+    for (const bone of palm.knuckles) _carryCenter.add(bone.getWorldPosition(_carryAnchor));
+    _carryCenter.multiplyScalar(1 / palm.knuckles.length);
+    palm.middle.getWorldPosition(_carryAnchor);
+    _carryFinger.copy(_carryAnchor).sub(_carryCenter).normalize();
+    palm.index.getWorldPosition(_carryAnchor);
+    palm.pinky.getWorldPosition(_carryAnchor);
+    _carryNormal.copy(palm.pinky.getWorldPosition(_carryAnchor)).sub(palm.index.getWorldPosition(_carryAnchor));
+    _carryNormal.cross(_carryFinger).normalize();
+    // 掌心法线必须指向地面一侧（托盘在上、勺子在下），否则左右手会反。
+    if (_carryNormal.y > 0) _carryNormal.negate();
+    const tune = MOM_CARRY_PALM[id] ?? { up: 0, along: 0 };
+    holder.position
+      .copy(_carryCenter)
+      .addScaledVector(_carryNormal, tune.up)
+      .addScaledVector(_carryFinger, tune.along);
+  }
+
+  /** 找右手的四根掌指骨；模型缺失或不是那套骨骼时返回 null（走固定偏移兜底） */
+  resolvePalmBones() {
+    const root = this.glbHolder;
+    if (!root) return null;
+    const get = (name) => root.getObjectByName(name);
+    const index = get('RightHandIndex1');
+    const middle = get('RightHandMiddle1');
+    const ring = get('RightHandRing1');
+    const pinky = get('RightHandPinky1');
+    if (!index || !middle || !ring || !pinky) return null;
+    this._palmBones = { index, middle, ring, pinky, knuckles: [index, middle, ring, pinky] };
+    return this._palmBones;
   }
 
   /** 当前时段该由妈妈"端着"的是哪个道具（果盘优先，其次药勺） */
