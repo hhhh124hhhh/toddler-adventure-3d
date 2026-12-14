@@ -31,6 +31,8 @@ export function createTrackedHands(scene) {
   const localPosition = new Vector3();
   const parentRotation = new Quaternion();
   const jointRotation = new Quaternion();
+  const worldRotationInverse = new Quaternion();
+  const referenceReachOffset = new Vector3();
   // 旧自定义手模需要绕 Y 轴转 180°；WebXR 官方 generic-hand 直接使用 joint quaternion。
   const legacyModelCorrection = new Quaternion().setFromAxisAngle(up, Math.PI);
   const officialModelCorrection = new Quaternion();
@@ -69,7 +71,12 @@ export function createTrackedHands(scene) {
       side, source: null, group, material, balls, bones, opacity: 0, validCount: 0,
       model: null, modelMaterial: null, modelBones: new Map(), boneMapping: boneNames(side),
       modelCorrection: legacyModelCorrection,
-      joints: new Map(NAMES.map((name) => [name, { position: new Vector3(), quaternion: new Quaternion(), radius: 0.007, valid: false }])),
+      officialModel: false,
+      joints: new Map(NAMES.map((name) => [name, {
+        position: new Vector3(), quaternion: new Quaternion(),
+        referencePosition: new Vector3(), referenceQuaternion: new Quaternion(),
+        radius: 0.007, valid: false,
+      }])),
     };
   }
 
@@ -95,6 +102,10 @@ export function createTrackedHands(scene) {
       if (hand.modelBones.has('wrist') && hand.modelBones.has('thumb-metacarpal')) {
         hand.boneMapping = officialBoneMapping;
         hand.modelCorrection = officialModelCorrection;
+        hand.officialModel = true;
+        // 官方实现：模型根节点承担 reference-space → world 的变换，
+        // 骨骼本身直接复制 XRJoint 的 reference-space position/quaternion。
+        hand.group.matrixAutoUpdate = false;
       }
       hand.group.add(hand.model);
       hand.balls.visible = hand.bones.visible = false;
@@ -135,6 +146,11 @@ export function createTrackedHands(scene) {
       // WebXR omits the palm joint. Derive its centre from wrist and middle knuckle.
       const joint = hand.joints.get(jointName === 'palm' ? 'wrist' : jointName);
       if (!bone || !joint?.valid) continue;
+      if (hand.officialModel) {
+        bone.position.copy(joint.referencePosition).add(referenceReachOffset);
+        bone.quaternion.copy(joint.referenceQuaternion);
+        continue;
+      }
       bone.parent.updateWorldMatrix(true, false);
       localPosition.copy(joint.position);
       if (jointName === 'palm') {
@@ -151,6 +167,8 @@ export function createTrackedHands(scene) {
 
   function update(frame, referenceSpace, sources, worldMatrix, dt, eyePosition = home) {
     worldRotation.setFromRotationMatrix(worldMatrix);
+    worldRotationInverse.copy(worldRotation).invert();
+    referenceReachOffset.set(0, 0, 0);
     for (const hand of hands) {
       const source = sources.find((item) => item.handedness === hand.side && item.hand);
       const sourceChanged = hand.source !== source;
@@ -161,6 +179,8 @@ export function createTrackedHands(scene) {
         const space = source?.hand.get(name);
         const pose = space && frame && referenceSpace ? frame.getJointPose(space, referenceSpace) : null;
         if (!pose) continue;
+        joint.referencePosition.copy(pose.transform.position);
+        joint.referenceQuaternion.copy(pose.transform.orientation);
         joint.position.copy(pose.transform.position).applyMatrix4(worldMatrix);
         joint.quaternion.copy(pose.transform.orientation).premultiply(worldRotation);
         joint.radius = Math.max(0.004, Math.min(0.012, pose.radius ?? 0.007));
@@ -178,6 +198,8 @@ export function createTrackedHands(scene) {
         for (const joint of hand.joints.values()) {
           if (joint.valid) joint.position.add(reachOffset);
         }
+        // 视觉模型在 reference space 中驱动：把世界空间的伸手辅助偏移旋回 reference space。
+        referenceReachOffset.copy(reachOffset).applyQuaternion(worldRotationInverse);
       }
       if (!tracked) {
         // Frozen visual poses can fade, but cannot participate in gestures.
@@ -192,6 +214,10 @@ export function createTrackedHands(scene) {
       if (hand.modelMaterial) hand.modelMaterial.opacity = hand.opacity;
       if (hand.model) hand.model.visible = hand.opacity > 0.001;
       if (tracked) {
+        if (hand.officialModel) {
+          hand.group.matrix.copy(worldMatrix);
+          hand.group.matrixWorldNeedsUpdate = true;
+        }
         if (hand.model) updateModel(hand);
         else updateInstances(hand);
       }

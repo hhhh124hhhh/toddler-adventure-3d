@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-13T12:15:06.937Z",
+  "generatedAt": "2026-12-14T11:46:32.310Z",
   "generator": "scripts/sync-models.mjs",
   "expected": [
     "mom_idle_stand.glb",
@@ -147,7 +147,7 @@
     },
     {
       "name": "toddler_arm_r.glb",
-      "bytes": 2222292,
+      "bytes": 2946676,
       "animations": [],
       "hasSkin": false,
       "boneNames": []

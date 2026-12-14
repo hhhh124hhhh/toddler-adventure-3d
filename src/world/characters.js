@@ -103,7 +103,8 @@ const HAND_DEPTH = 0.4;
 // 太靠外（0.7）会让左手整只滑出画面外缘，右手又被推到贴边 —— 读起来像"两只别人的手"；
 // 收到 0.52 后两只手都在画面里，袖筒从下沿穿出去，"手连着身体"的感觉才回来。
 const HAND_NDC_X = 0.52;
-const HAND_NDC_Y = -0.56;
+// 新写实手模的手掌中心更靠后：-0.56 时大部分手指被字幕条遮住，抬到 -0.44 可见完整五指。
+const HAND_NDC_Y = -0.44;
 /** 胶囊原生轴（本地 +Y），每帧用来把小臂摆到目标朝向 */
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
 // 小臂（袖筒替身）的长度（米）：只做「手腕 → 画面外」的连接段。
@@ -116,7 +117,11 @@ const SLEEVE_LEN = 0.075;
  */
 const DEV_HAND_ROLL = (() => {
   if (!import.meta.env.DEV) return null;
-  const v = Number(new URLSearchParams(globalThis.location?.search ?? '').get('handroll'));
+  const raw = new URLSearchParams(globalThis.location?.search ?? '').get('handroll');
+  // 缺参数时 get() 返回 null，而 Number(null) === 0 —— 不拦住的话
+  // 本地预览的滚转角会永远被强制成 0，配置里的 rollDeg 永远不生效。
+  if (raw === null || raw === '') return null;
+  const v = Number(raw);
   return Number.isFinite(v) ? v : null;
 })();
 
@@ -501,13 +506,14 @@ class PlayerHandsController {
       gltfLoader,
       cfg.path,
       (gltf) => {
-        // V2Fun 多视图模型实际是左手；先在加载阶段镜像源几何。
-        // 这一步在测量/烘焙之前，所以 info.axis、handCenter、截断方向都跟着翻，
-        // 后续「原始→右手 / mirrorX→左手」的语义才正确。
+        // 模型配置可显式镜像源几何（用于源模型实际是左手的情况）。
         const root = cfg.mirrorSource ? mirrorX(gltf.scene) : gltf.scene;
 
         // ① 量模型：手臂主轴（肘 → 指）、手掌中心、张开的手指跨度
-        const info = analyzeHandGeometry(root, { handFraction: cfg.handFraction });
+        const info = analyzeHandGeometry(root, {
+          handFraction: cfg.handFraction,
+          flipAxis: cfg.flipAxis === true,
+        });
         if (!info) {
           console.info('[characters] 手模型几何解析失败，沿用程序化占位体');
           this.finishLoad(false);
@@ -546,12 +552,16 @@ class PlayerHandsController {
             o.geometry = geo;
             o.castShadow = true;
             o.receiveShadow = false; // 角色不接收自阴影黑斑
+            // 是否双面由 cfg.doubleSide 决定（默认双面）。
+            // v2fun 写实手必须单面：双面会把模型内部的背面层一起画出来，
+            // 它们穿出皮肤表面形成暗红色斑点（实测 DoubleSide 有斑、FrontSide 干净）。
             if (o.material) {
+              const wanted = cfg.doubleSide === false ? THREE.FrontSide : THREE.DoubleSide;
               const fix = (m) => {
                 if (!m) return;
                 if (Array.isArray(m)) m.forEach(fix);
-                else if (m.side !== THREE.DoubleSide) {
-                  m.side = THREE.DoubleSide;
+                else if (m.side !== wanted) {
+                  m.side = wanted;
                   m.needsUpdate = true;
                 }
               };
@@ -579,7 +589,7 @@ class PlayerHandsController {
         const selfForearm = cfg.selfForearm === true;
         const ext = extentAlongAxis(baked, HAND_FORWARD);
         const modelSpan = Math.max(ext.tMax - ext.tMin, 1e-4);
-        const wristT = ext.tMax - 0.32 * modelSpan; // 手腕（手掌区 32% 分界）
+        const wristT = ext.tMax - (cfg.handFraction ?? 0.32) * modelSpan; // 手腕分界由模型配置给出
         // 自带上臂的模型：保留手腕外一小段前臂，其余截掉。
         //
         // 为什么不能整条保留：前臂方向是烘焙进模型的，固定跟着手转。

@@ -147,6 +147,10 @@ export function analyzeHandGeometry(root, opts = {}) {
     elbowAtMin = forearmAtMin;
   }
 
+  // 个别模型的手端几何比前臂断面更密，半径启发式会把两端判反。
+  // 允许模型配置显式翻转；翻转后手掌区、handCenter 与截断方向会一起重算。
+  if (opts?.flipAxis) elbowAtMin = !elbowAtMin;
+
   // 统一：让 axis 始终由肘部指向指尖
   const dir = elbowAtMin ? 1 : -1;
   const axisToFingers = axis.clone().multiplyScalar(dir);
