@@ -77,21 +77,23 @@ const MOM_CARRY_SPOTS = {
 const MOM_HAND_OFFSET = new THREE.Vector3(0.26, 1.06, -0.45);
 
 /**
- * 道具相对「掌心」的位置修正（米）。
- *   up    —— 沿掌心法线（掌面朝向）抬高/压低：托盘在手背上沿，勺子在掌心下沿
- *   along —— 沿手指方向前后挪
+ * 道具相对「掌心骨心」的落点修正（米）。
+ *   up    —— 沿掌心法线（从骨心指向掌面外侧）抬离骨心；along —— 沿手指方向前后挪。
+ *
+ * 掌骨中心在手掌网格内部，掌面比骨心高约 1cm。调羹模型原点在其柄底上方 1.5cm，
+ * 所以 up ≈ 1.0（掌面）+ 1.5（勺底）= 2.5cm 才是「勺底贴着掌面」；
+ * 上一版 3.5cm 把调羹悬在手上方，这版 1.2cm 把它埋进手掌里。
  */
 const MOM_CARRY_PALM = {
-  // 果盘是有把手的托盘：挂在掌心略靠手指一侧，托盘沿压在虎口上方。
-  fruit_tray: { up: 0.045, along: -0.02 },
-  // 调羹压在掌心正中并抬到掌面上方（up 为负 = 逆着掌心法线，即朝上/朝镜头一侧），
-  // 回挪到指根附近才像握在手里；压得太低会被手掌网格吃掉。
-  pill_spoon: { up: -0.035, along: 0.0 },
+  fruit_tray: { up: 0.03, along: 0.0 },
+  pill_spoon: { up: 0.025, along: 0.0 },
 };
 const _carryCenter = new THREE.Vector3();
 const _carryFinger = new THREE.Vector3();
 const _carryNormal = new THREE.Vector3();
 const _carryAnchor = new THREE.Vector3();
+const _carryAcross = new THREE.Vector3();
+const _carryWrist = new THREE.Vector3();
 
 /**
  * 托举高度带（世界 Y，单位米）：
@@ -1699,9 +1701,13 @@ class MomController {
    * 占位体准备的：现用的 mom.glb 是 61 根骨骼的动画模型，手随 lean_feed 动画
    * 摆到别处，固定偏移就落在身前空中 —— 调羹看起来悬空、不在手里。
    *
-   * 现在从四根掌指骨（食指/中指/无名指/小指）求掌心，再沿「掌心 → 中指根」
-   * 得到手指方向，掌心法线取手指方向与掌宽方向的叉积。没有任何可握持的掌心时
-   * 回退到旧的固定偏移，占位体照旧。
+   * 掌心取「腕骨与四根掌指骨中点的中点」，手指方向 F = 腕骨 → 中指根，
+   * 掌宽方向 A = 食指根 → 小指根，掌心法线 N = A × F（朝掌面外侧）。
+   *
+   * 三轮修正记录（都靠实拍 + 数值复核，不是靠推）：
+   *   v1 指根线中点 + 按 y 分量猜法线 → 锚点偏在手指外沿、调羹悬在手上方 3.5cm。
+   *   v2 掌心骨心 + N = F × A → 17:00 掌心朝上时 N 指向 -Y，调羹被埋进手掌里。
+   *   v3（本版）N = A × F，标定见函数内注释；up 由 0.012 抬到 0.025 让勺底落在掌面。
    */
   snapCarriedProp() {
     const id = this._carriedId;
@@ -1719,32 +1725,33 @@ class MomController {
     _carryCenter.set(0, 0, 0);
     for (const bone of palm.knuckles) _carryCenter.add(bone.getWorldPosition(_carryAnchor));
     _carryCenter.multiplyScalar(1 / palm.knuckles.length);
-    palm.middle.getWorldPosition(_carryAnchor);
-    _carryFinger.copy(_carryAnchor).sub(_carryCenter).normalize();
-    palm.index.getWorldPosition(_carryAnchor);
-    palm.pinky.getWorldPosition(_carryAnchor);
-    _carryNormal.copy(palm.pinky.getWorldPosition(_carryAnchor)).sub(palm.index.getWorldPosition(_carryAnchor));
-    _carryNormal.cross(_carryFinger).normalize();
-    // 掌心法线必须指向地面一侧（托盘在上、勺子在下），否则左右手会反。
-    if (_carryNormal.y > 0) _carryNormal.negate();
+    palm.wrist.getWorldPosition(_carryWrist);
+    _carryFinger.copy(palm.middle.getWorldPosition(_carryAnchor)).sub(_carryWrist).normalize();
+    _carryAcross.copy(palm.pinky.getWorldPosition(_carryAnchor)).sub(palm.index.getWorldPosition(_carryAnchor)).normalize();
+    // 掌心法线 = 掌宽 × 手指方向。实拍标定：17:00 lean_feed 手掌心朝上，
+    // F×A 指向 -Y（把调羹埋进手掌内部），所以必须取 A×F = 掌心朝上那一侧。
+    _carryNormal.copy(_carryAcross).cross(_carryFinger).normalize();
     const tune = MOM_CARRY_PALM[id] ?? { up: 0, along: 0 };
     holder.position
       .copy(_carryCenter)
+      .add(_carryWrist)
+      .multiplyScalar(0.5)
       .addScaledVector(_carryNormal, tune.up)
       .addScaledVector(_carryFinger, tune.along);
   }
 
-  /** 找右手的四根掌指骨；模型缺失或不是那套骨骼时返回 null（走固定偏移兜底） */
+  /** 找右手的腕骨与四根掌指骨；模型缺失或不是那套骨骼时返回 null（走固定偏移兜底） */
   resolvePalmBones() {
     const root = this.glbHolder;
     if (!root) return null;
     const get = (name) => root.getObjectByName(name);
+    const wrist = get('RightHand');
     const index = get('RightHandIndex1');
     const middle = get('RightHandMiddle1');
     const ring = get('RightHandRing1');
     const pinky = get('RightHandPinky1');
-    if (!index || !middle || !ring || !pinky) return null;
-    this._palmBones = { index, middle, ring, pinky, knuckles: [index, middle, ring, pinky] };
+    if (!wrist || !index || !middle || !ring || !pinky) return null;
+    this._palmBones = { wrist, index, middle, ring, pinky, knuckles: [index, middle, ring, pinky] };
     return this._palmBones;
   }
 
